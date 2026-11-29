@@ -46,14 +46,18 @@ static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f;         // Within 1.5 dB of
 static constexpr uint8_t OCTAVE_BAND_COUNT = 26;
 static constexpr uint8_t SECONDS_PER_MINUTE = 60;
 
-// --- High-Frequency Stationary Jet Nuisance Detector (e.g. gas burner / hiss) ---
-// Evaluates L90 emergence, stationarity (Leq-L90), and narrowband prominence in
-// 8 kHz .. 20 kHz (indices 21..25) to reject broadband water splash & low-freq AC.
-static constexpr uint8_t HF_DET_START_BAND = 21;       // 8 kHz .. 20 kHz
-static constexpr float HF_DET_MIN_EMERG_DB = 6.0f;     // >= +6 dB vs noise floor
-static constexpr float HF_DET_MAX_CREST_DB = 2.5f;     // Leq - L90 <= 2.5 dB
-static constexpr float HF_DET_MIN_ADJ_PROM_DB = 4.0f;  // >= +4 dB above neighbors
-static constexpr float HF_DET_MIN_MID_PROM_DB = 3.8f;  // >= +3.8 dB above 3.15k-6.3k
+// --- 2 kHz - 5 kHz Gas Burner Nuisance Detector (v0.4.1 Empirical Hump Gate) ---
+// Evaluates 1-minute raw L90 in 3.15k/4k against the gain-scaled floor and
+// compares against 6.3 kHz and avg(10k, 12.5k) to reject 8 kHz crickets,
+// 16-20 kHz ultrasonic insects, broadband water spray, and AC/pump machinery.
+// Uses multi-minute L90 persistence (no Leq-L90 gate that drops daytime traffic).
+static constexpr float BURNER_MIN_EMERG_DB = 5.0f;         // max(ex_3k15, ex_4k) >= 5.0 dB
+static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f;      // ex_4k >= 4.5 dB
+static constexpr float BURNER_MIN_HUMP_HF_DB = 3.0f;       // max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
+static constexpr float BURNER_MIN_HUMP_6K3_DB = 1.5f;      // max(3k15, 4k) - 6k3 >= 1.5 dB
+static constexpr float BURNER_MAX_HF_SPRAY_EX_DB = 4.0f;   // avg(ex_10k, ex_12k5) <= 4.0 dB
+static constexpr uint8_t BURNER_MIN_CONSEC_MINS = 3U;      // Consecutive candidate mins to alert
+static constexpr uint8_t BURNER_GRACE_DIP_MINS = 1U;       // Max 1-min masked dip while core peak >= 5 dB
 
 // Compile-time Phase 2/4 diagnostics
 #define RUN_DSP_SELF_TEST 1
@@ -103,10 +107,13 @@ static constexpr BaseType_t SYSTEM_IO_TASK_CORE = 0;
 static constexpr UBaseType_t SYSTEM_IO_TASK_PRIO = 2;
 static constexpr uint32_t SYSTEM_IO_TASK_STACK = 12288;
 
-// --- Verified Hardware Self-Noise Floor (Anechoic Chamber, MIC_GAIN_DB = 24.0 dB) ---
-// Always stored in raw uncalibrated dBFS.
-// Bands 0..23 (63 Hz .. 12.5 kHz) measured on rlcd-noise-01 in anechoic chamber.
-// Bands 24..25 (16 kHz, 20 kHz) calibrated from 48 kHz quiet-room measurements scaled to 24 dB ref.
+// --- Verified Hardware Self-Noise Floor (Anechoic Chamber Base @ 24.0 dB) ---
+// Stored in raw uncalibrated dBFS at ANECHOIC_REF_MIC_GAIN_DB = 24.0 dB.
+// At runtime, AnechoicGainShiftDb() adds (ES7210_MIC_GAIN_DB - 24.0f) = +9.0 dB
+// for ES7210_MIC_GAIN_DB = 33.0f (e.g. 3.15k=-87.0, 4k=-87.0, 5k=-86.8,
+// 6.3k=-86.6, 10k=-85.7, 12.5k=-84.9 dBFS), matching 2026-11-29 01:00-06:00
+// indoor quiet within 0.1-0.4 dB until re-measured in the anechoic chamber.
+// Bands 0..23 measured on rlcd-noise-01 in anechoic chamber; 24..25 from 48 kHz quiet room.
 static constexpr float ANECHOIC_BB_LEQ_DBFS = -79.4f;
 static constexpr float ANECHOIC_BB_L90_DBFS = -79.6f;
 static constexpr float ANECHOIC_OCT_L90_DBFS[OCTAVE_BAND_COUNT] = {

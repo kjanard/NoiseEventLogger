@@ -28,7 +28,7 @@ The primary analytical goal is to distinguish **continuous stationary mid-to-hig
 - Sampling rate upgraded from $32000\text{ Hz}$ to $48000\text{ Hz}$ ($f_N = 24000\text{ Hz}$, `MCLK = 12.288 MHz` exact from `PLL_F160M`) with **26 IEC 61260 1/3-octave bands** ($63\text{ Hz}$ to $20\text{ kHz}$).
 - Time-domain **IEC 61672-1 A-weighting** 4-biquad DF2T IIR filter ($\le \pm 0.002\text{ dB}$ from $20\text{ Hz}$ to $20\text{ kHz}$) with exponential **Fast** ($\tau = 125\text{ ms}$) and **Slow** ($\tau = 1000\text{ ms}$) detectors (`LAeq`, `LA90`, `LAFmax`, `LASmax`, overload/under-range flags).
 - NVS-backed SPL calibration (`calibration.h/.cpp`) supporting global offset and per-band frequency trim via non-blocking Serial commands (`CAL 94.0`, `CAL OFFSET`, `CAL BAND`, `CAL STATUS`, `CAL RESET`).
-- On-device **High-Frequency Stationary Jet Nuisance Detector** (`8 kHz – 20 kHz` L90 emergence + stationarity + narrowband prominence) rejecting broadband water splash and low-frequency machinery.
+- On-device **Gas Burner Nuisance Detector** (`2 kHz – 5 kHz` L90 hump above `6.3 kHz` & `10–12.5 kHz` + 3-minute L90 persistence) rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, broadband water spray, and low-frequency machinery.
 - Offline Python daily evidence analyzer & report generator (`tools/analyze_noise_log.py`).
 
 ---
@@ -104,7 +104,7 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
     ├── dsp_octave.h / .cpp          # Phase 2/4: esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
     ├── rtc_time.h / .cpp            # Phase 3: PCF85063 driver + NTP synchronization + ISO-8601 helper
     ├── display_ui.h / .cpp          # Phase 3/4: ST7305 26-band RLCD UI + HF alert + dBA/dBFS modes
-    ├── storage_log.h / .cpp         # Phase 3/4: SD_MMC 1-bit 67-col CSV logger + schema guard
+    ├── storage_log.h / .cpp         # Phase 3/4: SD_MMC 1-bit 72-col CSV logger + schema guard
     └── network_sync.h / .cpp        # Phase 3/4: Non-blocking Wi-Fi manager + 1536 B HTTP POST queue
 ```
 
@@ -308,10 +308,11 @@ One compact JSON object per minute (no pretty-printing over network):
   3. **NVS Calibration CLI (`calibration.h/.cpp`):**
      - Persists `active`, `ofs_db`, and `float[26]` per-band trim in NVS namespace `"cal"`.
      - Serial commands (`CAL HELP`, `CAL STATUS`, `CAL <94.0>`, `CAL OFFSET <dB>`, `CAL BAND <idx|label> <dB>`, `CAL RESET`) update calibration live without reflashing; DSP keeps internal 60s buffers in raw `dBFS` so self-noise comparisons never mix units.
-  4. **HF Stationary Jet Nuisance Detector (`evaluateHfNuisance()`):**
-     - Evaluates raw `1/3`-octave $L_{90}$ in bands `21..25` (`8 kHz .. 20 kHz`): requires emergence $\ge 6.0\text{ dB}$ above `ANECHOIC_OCT_L90_DBFS[b]`, stationarity $L_{eq} - L_{90} \le 2.5\text{ dB}$, adjacent narrowband/two-band prominence $\ge 4.0\text{ dB}$, and emergence over $3.15 - 6.3\text{ kHz}$ mean $\ge 3.8\text{ dB}$. Rejects broadband water spray and low-frequency AC compressors.
+  4. **2–5 kHz Gas Burner Nuisance Detector (`evaluateHfNuisance()`, `v0.4.1`):**
+     - Evaluates raw `1/3`-octave $L_{90}$ against gain-scaled self-noise `AnechoicOctL90Dbfs(b)` (`ANECHOIC_OCT_L90_DBFS[b] + (ES7210_MIC_GAIN_DB - 24.0f)`), strictly excluding `8 kHz`, `16 kHz`, and `20 kHz` from triggering `hf_alert`.
+     - Candidate criteria (`core_peak = max(3.15k, 4k)`, `hf_ref = avg(10k, 12.5k)`): `core_peak_ex >= 5.0 dB`, `ex_4k >= 4.5 dB`, `core_peak - hf_ref >= 3.0 dB`, `core_peak - 6.3k >= 1.5 dB`, and `hf_ref_ex <= 4.0 dB`, requiring `3` consecutive minutes (`1`-minute grace dip while `core_peak_ex >= 5.0 dB`). Reports dominant band in `{2k, 3.15k, 4k, 5k}` and spectral hump `core_peak - hf_ref` in `hf_prom_db` without `Leq - L90` daytime gating.
   5. **Updated Phase 4 Schemas:**
-     - **MicroSD CSV (`69` columns):** `ts,uptime_s,unit,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k,l90_63..l90_20k,vbat_mv,rssi`. Automatically selects `_p4.csv` / `_p4v2.csv` if an earlier-schema file exists on the same date.
+     - **MicroSD CSV (`72` columns):** `ts,uptime_s,unit,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k,l90_63..l90_20k,vbat_mv,rssi`. Automatically selects `_p4.csv` / `_p4v2.csv` if an earlier-schema file exists on the same date.
      - **HTTP JSON (`HTTP_JSON_SLOT_SIZE = 1536`):** Includes `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{..., "laeq", "la90", "laf_max", "las_max", "ovl", "ur"}`, `"hf":{"alert", "band", "prom_db", "emerg_db", "min_today"}`, and 26-element `oct_leq`/`oct_l90`.
   6. **Manual Ground-Truth `KEY` Tagging, NTP-Only Wi-Fi Auto-Sleep & Low-Battery SD Protection:**
      - `PIN_BTN_KEY` (`GPIO 18`, debounced `50 ms`) toggles live ground-truth `marker` (`0`/`1`), displayed as `*MARK*` alongside `gain_db` (`33.0 dB`, `ES7210` `REG 0x43..0x46 = 0x1B`) on the `ST7305` RLCD.

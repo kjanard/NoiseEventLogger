@@ -479,13 +479,13 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
   // Right Card: 1m L90 Floor & HF Stationary Jet Nuisance Status
   drawRect(203, 28, 191, 84, COLOR_BLACK);
   const bool hf_alert = state.has_min && state.min.hf_alert;
-  const uint8_t hf_idx = (state.has_min && state.min.hf_peak_band < OCTAVE_BAND_COUNT) ? state.min.hf_peak_band : 21;
+  const uint8_t hf_idx = (state.has_min && state.min.hf_peak_band < OCTAVE_BAND_COUNT) ? state.min.hf_peak_band : 18;
   const char *hf_band_lbl = OCTAVE_BAND_LABELS[hf_idx];
 
   if (hf_alert) {
     fillRect(203, 28, 191, 16, COLOR_BLACK);
     char alert_hdr[32];
-    snprintf(alert_hdr, sizeof(alert_hdr), "! HF JET ALERT (%sHz) !", hf_band_lbl);
+    snprintf(alert_hdr, sizeof(alert_hdr), "! BURNER ALERT (%sHz) !", hf_band_lbl);
     drawText(209, 32, alert_hdr, COLOR_WHITE, 1);
   } else {
     drawHLine(203, 43, 191, COLOR_BLACK);
@@ -503,7 +503,7 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
 
   char l90_sub1[36];
   if (state.has_min) {
-    snprintf(l90_sub1, sizeof(l90_sub1), "HF(%s):%+4.1fdB Day:%lum",
+    snprintf(l90_sub1, sizeof(l90_sub1), "BRN(%s):%+4.1fdB Day:%lum",
              hf_band_lbl,
              state.min.hf_prom_db,
              static_cast<unsigned long>(state.hf_events_today));

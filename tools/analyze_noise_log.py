@@ -57,12 +57,15 @@ IEC_A_WEIGHT_DB_26 = np.array([
     -6.6,  -9.3,
 ], dtype=float)
 
-# HF Detector Constants (aligned with config.h Phase 4)
-HF_DET_START_BAND = 21       # 8 kHz .. 12.5/20 kHz
-HF_DET_MIN_EMERG_DB = 6.0
-HF_DET_MAX_CREST_DB = 2.5
-HF_DET_MIN_ADJ_PROM_DB = 4.0
-HF_DET_MIN_MID_PROM_DB = 3.8
+# Gas Burner Hump Detector Constants (aligned with config.h v0.4.1)
+BURNER_MIN_EMERG_DB = 5.0         # max(ex_3k15, ex_4k) >= 5.0 dB
+BURNER_MIN_4K_EMERG_DB = 4.5      # ex_4k >= 4.5 dB
+BURNER_MIN_HUMP_HF_DB = 3.0       # max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
+BURNER_MIN_HUMP_6K3_DB = 1.5      # max(3k15, 4k) - 6k3 >= 1.5 dB
+BURNER_MAX_HF_SPRAY_EX_DB = 4.0   # avg(ex_10k, ex_12k5) <= 4.0 dB
+BURNER_MIN_CONSEC_MINS = 3        # Consecutive candidate mins before asserting alert
+BURNER_GRACE_DIP_MINS = 1         # 1-minute transient dip allowed while core_peak_ex >= 5.0
+TARGET_BAND_INDICES = (15, 17, 18, 19)  # 2k, 3.15k, 4k, 5k
 
 
 @dataclass
@@ -106,96 +109,71 @@ def detect_hf_minutes(
     floor_mat: np.ndarray,
     suffixes: List[str],
 ) -> pd.DataFrame:
-    """Apply the Phase 4 HF stationary narrowband jet detector across every row."""
-    n_rows, n_bands = l90_mat.shape
-    mid_anchor = np.mean(l90_mat[:, 17:21], axis=1)  # 3.15k .. 6.3k mean L90
+    """Apply the v0.4.1 2-5 kHz gas burner hump detector + L90 persistence across every row."""
+    n_rows = l90_mat.shape[0]
+    ex = l90_mat - floor_mat
+
+    core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
+    core_peak_ex = np.maximum(ex[:, 17], ex[:, 18])
+    hf_ref_l90 = 0.5 * (l90_mat[:, 22] + l90_mat[:, 23])
+    hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
+    hump_vs_hf = core_peak_l90 - hf_ref_l90
+    hump_vs_6k3 = core_peak_l90 - l90_mat[:, 20]
+
+    raw_hits = (
+        (core_peak_ex >= BURNER_MIN_EMERG_DB)
+        & (ex[:, 18] >= BURNER_MIN_4K_EMERG_DB)
+        & (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB)
+        & (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB)
+        & (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB)
+    )
 
     alerts = np.zeros(n_rows, dtype=bool)
-    peak_bands = []
+    peak_bands: List[str] = []
     prom_vals = np.zeros(n_rows, dtype=float)
     emerg_vals = np.zeros(n_rows, dtype=float)
     crest_vals = np.zeros(n_rows, dtype=float)
     peak_l90_vals = np.zeros(n_rows, dtype=float)
 
+    consec_mins = 0
+    grace_used = 0
+    alert_active = False
+
     for i in range(n_rows):
-        best_alert = False
-        best_prom = -99.9
-        best_emerg = -99.9
-        best_crest = 0.0
-        best_l90 = -99.9
-        best_b = HF_DET_START_BAND
-
-        disp_prom = -99.9
-        disp_emerg = -99.9
-        disp_crest = 0.0
-        disp_l90 = -99.9
-        disp_b = HF_DET_START_BAND
-
-        for b in range(HF_DET_START_BAND, n_bands):
-            emerg = float(l90_mat[i, b] - floor_mat[i, b])
-            crest = float(leq_mat[i, b] - l90_mat[i, b])
-
-            p1_ref = (
-                0.5 * (l90_mat[i, b - 1] + l90_mat[i, b + 1])
-                if (b + 1 < n_bands)
-                else l90_mat[i, b - 1]
-            )
-            p1 = float(l90_mat[i, b] - p1_ref)
-
-            adj_prom = p1
-            if b + 2 < n_bands:
-                p2 = float(
-                    min(l90_mat[i, b], l90_mat[i, b + 1])
-                    - 0.5 * (l90_mat[i, b - 1] + l90_mat[i, b + 2])
-                )
-                if p2 > adj_prom:
-                    adj_prom = p2
-
-            mid_prom = float(l90_mat[i, b] - mid_anchor[i])
-
-            if adj_prom > disp_prom:
-                disp_prom = adj_prom
-                disp_emerg = emerg
-                disp_crest = crest
-                disp_l90 = float(l90_mat[i, b])
-                disp_b = b
-
-            if (
-                emerg >= HF_DET_MIN_EMERG_DB
-                and crest <= HF_DET_MAX_CREST_DB
-                and adj_prom >= HF_DET_MIN_ADJ_PROM_DB
-                and mid_prom >= HF_DET_MIN_MID_PROM_DB
-            ):
-                if (not best_alert) or (adj_prom > best_prom):
-                    best_alert = True
-                    best_prom = adj_prom
-                    best_emerg = emerg
-                    best_crest = crest
-                    best_l90 = float(l90_mat[i, b])
-                    best_b = b
-
-        alerts[i] = best_alert
-        if best_alert:
-            peak_bands.append(suffixes[best_b])
-            prom_vals[i] = best_prom
-            emerg_vals[i] = best_emerg
-            crest_vals[i] = best_crest
-            peak_l90_vals[i] = best_l90
+        if raw_hits[i]:
+            consec_mins = min(255, consec_mins + 1)
+            grace_used = 0
+            if consec_mins >= BURNER_MIN_CONSEC_MINS:
+                alert_active = True
+        elif (
+            alert_active
+            and grace_used < BURNER_GRACE_DIP_MINS
+            and core_peak_ex[i] >= BURNER_MIN_EMERG_DB
+        ):
+            grace_used += 1
         else:
-            peak_bands.append(suffixes[disp_b])
-            prom_vals[i] = disp_prom
-            emerg_vals[i] = disp_emerg
-            crest_vals[i] = disp_crest
-            peak_l90_vals[i] = disp_l90
+            alert_active = False
+            consec_mins = 0
+            grace_used = 0
+
+        dom_b = TARGET_BAND_INDICES[int(np.argmax(ex[i, TARGET_BAND_INDICES]))]
+        alerts[i] = alert_active
+        peak_bands.append(suffixes[dom_b])
+        prom_vals[i] = float(hump_vs_hf[i])
+        emerg_vals[i] = float(core_peak_ex[i])
+        crest_vals[i] = float(leq_mat[i, dom_b] - l90_mat[i, dom_b])
+        peak_l90_vals[i] = float(core_peak_l90[i])
 
     return pd.DataFrame(
         {
             "hf_alert": alerts,
+            "raw_burner_hit": raw_hits,
             "hf_band": peak_bands,
             "hf_prom_db": prom_vals,
             "hf_emerg_db": emerg_vals,
             "hf_crest_db": crest_vals,
             "hf_peak_l90": peak_l90_vals,
+            "hf_ref_l90": hf_ref_l90,
         }
     )
 
@@ -219,8 +197,8 @@ def select_quiet_baseline(
         label = f"{s_hm}–{e_hm}"
         return np.median(l90_mat[mask], axis=0), float(np.median(la90_vec[mask])), label
 
-    # Auto-select quietest 30-minute rolling window based on 2k..12.5k mean L90
-    hf_energy = np.mean(l90_mat[:, 15:], axis=1)
+    # Auto-select quietest 30-minute rolling window based on 2k..12.5k mean L90 (exclude 16k-20k insects)
+    hf_energy = np.mean(l90_mat[:, 15:24], axis=1)
     win = min(30, len(hf_energy))
     roll = pd.Series(hf_energy).rolling(win, min_periods=win).mean()
     end_idx = int(roll.idxmin()) if roll.notna().any() else int(np.argmin(hf_energy))
@@ -290,22 +268,44 @@ def cluster_hf_episodes(
 def find_rejected_clusters(
     df: pd.DataFrame,
     l90_mat: np.ndarray,
+    floor_mat: np.ndarray,
     quiet_vec: np.ndarray,
     suffixes: List[str],
 ) -> List[RejectedCluster]:
-    """Identify broadband water/splash & low-frequency machinery clusters rejected by HF jet detector."""
+    """Classify non-target confounder clusters rejected by the 2-5 kHz burner detector."""
     delta_mat = l90_mat - quiet_vec
+    ex = l90_mat - floor_mat
     non_alert = ~df["hf_alert"].to_numpy()
     ts = df["ts_dt"]
+    n_bands = l90_mat.shape[1]
 
-    # Broadband HF activity (e.g. water spray / fountain): >= 4 bands in 2k..20k >= +5 dB above quiet baseline
-    hf_broad_count = np.sum(delta_mat[:, 15:] >= 5.0, axis=1)
-    water_mask = non_alert & (hf_broad_count >= 4)
+    core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
+    hf_ref_l90 = 0.5 * (l90_mat[:, 22] + l90_mat[:, 23])
+    hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
 
-    # Low-frequency tonal/machinery activity (e.g. AC compressor): max(63..250 Hz) >= +8 dB above quiet, HF <= +3 dB
+    # 1. Nighttime 8 kHz insect tones (crickets)
+    prom_8k = l90_mat[:, 21] - 0.5 * (l90_mat[:, 20] + l90_mat[:, 22])
+    cricket_8k_mask = non_alert & (ex[:, 21] >= 4.5) & (prom_8k >= 3.0)
+
+    # 2. Evening 16-20 kHz ultrasonic events (26-band logs only)
+    if n_bands >= 26:
+        ultra_ex = np.maximum(ex[:, 24], ex[:, 25])
+        ultra_l90 = np.maximum(l90_mat[:, 24], l90_mat[:, 25])
+        ultra_mask = non_alert & (ultra_ex >= 6.0) & ((ultra_l90 - hf_ref_l90) >= 4.0)
+    else:
+        ultra_mask = np.zeros(len(df), dtype=bool)
+
+    # 3. Broadband water spray / solar fountain / hose wash (elevated 10-12.5k / 6.3k)
+    water_mask = (
+        non_alert
+        & (hf_ref_ex >= 3.2)
+        & (ex[:, 20] >= 4.0)
+        & ((core_peak_l90 - l90_mat[:, 20]) < 1.5)
+    )
+
+    # 4. Low-frequency compressor / water pump machinery (63-250 Hz dominant)
     lf_max_delta = np.max(delta_mat[:, 0:7], axis=1)
-    hf_mean_delta = np.mean(delta_mat[:, 21:], axis=1)
-    lf_mask = non_alert & (~water_mask) & (lf_max_delta >= 8.0) & (hf_mean_delta <= 3.0)
+    lf_mask = non_alert & (~water_mask) & (lf_max_delta >= 6.5) & (hf_ref_ex < 3.2)
 
     clusters: List[RejectedCluster] = []
 
@@ -337,8 +337,11 @@ def find_rejected_clusters(
                 )
             )
 
-    extract(water_mask, "Broadband HF (Water Spray / Fountain)", slice(15, l90_mat.shape[1]), min_len=2)
-    extract(lf_mask, "Low-Freq Machinery (AC Compressor / Pump)", slice(0, 7), min_len=5)
+    extract(cricket_8k_mask, "Nighttime 8 kHz Insect Tones (Crickets)", slice(21, 22), min_len=5)
+    if n_bands >= 26:
+        extract(ultra_mask, "Evening 16–20 kHz Ultrasonic Events", slice(24, 26), min_len=3)
+    extract(water_mask, "Broadband Water Spray / Fountain / Hose", slice(20, 24), min_len=2)
+    extract(lf_mask, "Low-Freq Compressor / Machinery (63–250 Hz)", slice(0, 7), min_len=5)
     clusters.sort(key=lambda c: c.start_ts)
     return clusters
 
@@ -349,11 +352,12 @@ def plot_evidence_spectrogram(
     quiet_vec: np.ndarray,
     quiet_label: str,
     episodes: List[HfEpisode],
+    rejected: List[RejectedCluster],
     labels: List[str],
     out_png: Path,
     unit_lbl: str,
 ) -> None:
-    """Render 3-panel high-resolution spectrogram + emergence + HF prominence timeline."""
+    """Render 3-panel high-resolution spectrogram + emergence + 2-5 kHz burner hump timeline."""
     ts_num = mdates.date2num(df["ts_dt"])
     delta_mat = l90_mat - quiet_vec
     n_bands = l90_mat.shape[1]
@@ -416,23 +420,36 @@ def plot_evidence_spectrogram(
             ax.axvline(t0, color="cyan", linestyle="--", linewidth=1.1, alpha=0.85)
             ax.axvline(t1, color="cyan", linestyle="--", linewidth=1.1, alpha=0.85)
 
-    # Panel 3: High-Frequency Bands vs Broadband LA90 + HF Prominence
+    # Panel 3: Target 2-5 kHz Burner Bands vs 10-12.5k Reference & Broadband LA90
     ax2 = axes[2]
-    idx_8k = 21
-    idx_12k5 = 23
-    ax2.plot(df["ts_dt"], l90_mat[:, idx_8k], color="#d62728", linewidth=1.5, label=f"8 kHz L90 ({unit_lbl})")
-    ax2.plot(df["ts_dt"], l90_mat[:, idx_12k5], color="#ff7f0e", linewidth=1.1, alpha=0.85, label=f"12.5 kHz L90 ({unit_lbl})")
+    ax2.plot(df["ts_dt"], l90_mat[:, 18], color="#d62728", linewidth=1.5, label=f"4 kHz L90 ({unit_lbl})")
+    ax2.plot(df["ts_dt"], l90_mat[:, 17], color="#ff7f0e", linewidth=1.1, alpha=0.85, label=f"3.15 kHz L90 ({unit_lbl})")
+    ax2.plot(df["ts_dt"], df["hf_ref_l90"], color="#7f7f7f", linestyle="--", linewidth=1.0, alpha=0.85, label=f"10–12.5 kHz Avg L90 ({unit_lbl})")
     ax2.plot(df["ts_dt"], df["la90_eff"], color="#1f77b4", linewidth=1.2, alpha=0.9, label=f"Broadband LA90 ({'dBA' if unit_lbl=='dBSPL' else 'est. dBA'})")
     ax2.set_ylabel(f"Level ({unit_lbl})")
     ax2.grid(True, alpha=0.25)
 
     ax2_r = ax2.twinx()
-    ax2_r.plot(df["ts_dt"], df["hf_prom_db"], color="#2ca02c", linewidth=1.0, alpha=0.75, label="HF Narrowband Prominence (dB)")
-    ax2_r.axhline(HF_DET_MIN_ADJ_PROM_DB, color="#2ca02c", linestyle=":", linewidth=1.0, alpha=0.8)
-    ax2_r.set_ylabel("HF Prominence (dB)", color="#2ca02c")
+    ax2_r.plot(df["ts_dt"], df["hf_prom_db"], color="#2ca02c", linewidth=1.0, alpha=0.75, label="Burner Hump vs 10–12.5k (dB)")
+    ax2_r.axhline(BURNER_MIN_HUMP_HF_DB, color="#2ca02c", linestyle=":", linewidth=1.0, alpha=0.8)
+    ax2_r.set_ylabel("Burner Hump (dB)", color="#2ca02c")
 
     for ep in episodes:
-        ax2.axvspan(ep.start_ts, ep.end_ts, color="red", alpha=0.14, label="Detected HF Jet Episode" if ep.episode_id == 1 else None)
+        ax2.axvspan(ep.start_ts, ep.end_ts, color="red", alpha=0.14, label="Detected Gas Burner Episode" if ep.episode_id == 1 else None)
+
+    # Annotate top of Panel 3 with rejected confounder brackets (water/crickets/ultrasonic/LF)
+    cat_styles = {
+        "Nighttime 8 kHz Insect Tones (Crickets)": ("#8c564b", "8k"),
+        "Evening 16–20 kHz Ultrasonic Events": ("#e377c2", "16-20k"),
+        "Broadband Water Spray / Fountain / Hose": ("#17becf", "Water"),
+        "Low-Freq Compressor / Machinery (63–250 Hz)": ("#bcbd22", "LF"),
+    }
+    seen_cats = set()
+    for cl in rejected:
+        col, short_lbl = cat_styles.get(cl.category, ("#999999", "Rej"))
+        lbl = f"Rejected: {short_lbl}" if short_lbl not in seen_cats else None
+        seen_cats.add(short_lbl)
+        ax2.axvspan(cl.start_ts, cl.end_ts + pd.Timedelta(seconds=60), ymin=0.90, ymax=1.0, color=col, alpha=0.35, label=lbl)
 
     if "marker" in df.columns and (df["marker"] == 1).any():
         m_idx = np.where(df["marker"].to_numpy() == 1)[0]
@@ -445,12 +462,12 @@ def plot_evidence_spectrogram(
         for k, g in enumerate(groups):
             t0 = df["ts_dt"].iloc[g[0]]
             t1 = df["ts_dt"].iloc[g[-1]] + pd.Timedelta(seconds=60)
-            ax2.axvspan(t0, t1, color="#8e44ad", alpha=0.18, label="Manual KEY Marker (marker=1)" if k == 0 else None)
+            ax2.axvspan(t0, t1, color="#8e44ad", alpha=0.14, label="Manual KEY Marker (marker=1)" if k == 0 else None)
 
     h1, l1 = ax2.get_legend_handles_labels()
     h2, l2 = ax2_r.get_legend_handles_labels()
-    ax2.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8, ncol=2)
-    ax2.set_title("Target HF Jet Signal (8k / 12.5k L90 & Prominence) vs Broadband LA90", fontweight="bold")
+    ax2.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=7.5, ncol=3)
+    ax2.set_title("Target 2–5 kHz Burner Hump (3.15k/4k vs 10–12.5k) & Rejected Confounders", fontweight="bold")
     tz_info = df["ts_dt"].dt.tz
     tz_lbl = str(tz_info) if tz_info is not None else "Local"
     ax2.set_xlabel(f"Local Time ({tz_lbl})")
@@ -497,11 +514,12 @@ def write_markdown_report(
     lines.append(f"- **ฐานเสียงเงียบอ้างอิง (Quiet Baseline):** `{quiet_label}` (`LA90 = {quiet_la90:.1f}`)")
     lines.append(f"- **ความสมบูรณ์ของข้อมูล:** Clipping รวม `{total_clips}` ครั้ง, แรงดันแบตเตอรี่ `{max_vbat} → {min_vbat} mV`")
     lines.append("")
-    lines.append("## 2. เหตุการณ์เสียงรบกวนความถี่สูงต่อเนื่องที่ตรวจพบ (Detected HF Stationary Jet Episodes)")
+    lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
-        f"> เกณฑ์ตรวจจับ (Phase 4 Detector): ย่าน `8 kHz–20 kHz` มี `L90` สูงกว่า self-noise `>= +{HF_DET_MIN_EMERG_DB:.1f} dB`, "
-        f"ความนิ่ง `Leq - L90 <= {HF_DET_MAX_CREST_DB:.1f} dB`, และความแหลมเฉพาะย่าน (Narrowband Prominence) "
-        f"`>= +{HF_DET_MIN_ADJ_PROM_DB:.1f} dB` (รวมช่วงพักไม่เกิน 3 นาทีเป็น episode เดียวกัน)"
+        f"> เกณฑ์ตรวจจับ (`v0.4.1`): ย่าน `3.15k/4k` มี `L90` สูงกว่า self-noise `>= +{BURNER_MIN_EMERG_DB:.1f} dB` (`4k >= +{BURNER_MIN_4K_EMERG_DB:.1f} dB`), "
+        f"ทรงสเปกตรัมสูงกว่าย่าน `10k–12.5k` (`max(3.15k,4k) - avg(10k,12.5k) >= +{BURNER_MIN_HUMP_HF_DB:.1f} dB`) "
+        f"และสูงกว่า `6.3k >= +{BURNER_MIN_HUMP_6K3_DB:.1f} dB`, `ex_10k_12k5 <= {BURNER_MAX_HF_SPRAY_EX_DB:.1f} dB`, "
+        f"ต่อเนื่อง `>= {BURNER_MIN_CONSEC_MINS}` นาที (ตัดย่าน `8k` จิ้งหรีด, `16k–20k` อัลตราโซนิก และไม่ใช้เกณฑ์ `Leq-L90` ในช่วงรถวิ่งกลางวัน)"
     )
     lines.append("")
     lines.append(f"- **จำนวนเหตุการณ์ที่พบ:** `{len(episodes)}` ช่วงเวลา | **รวมเวลาที่เสียงดังต่อเนื่อง (Active):** `{total_active_min}` นาที (กรอบเวลารวม `{total_span_min}` นาที)")
@@ -556,8 +574,8 @@ def write_markdown_report(
     lines.append("")
     lines.append("## 4. ข้อสังเกตสำคัญด้านการวัด (Key Acoustic Finding)")
     lines.append(
-        "- เสียงหัวพ่นแรงดันสูง (`8 kHz` / `12.5 kHz`) มีพลังงานเด่นในย่านความถี่สูงแคบ (`+7 ถึง +11 dB` เหนือพื้นเสียง) "
-        "แต่ค่า **Broadband `dBA` (`LA90`) เปลี่ยนแปลงเพียง `+0.3 ถึง +0.6 dBA`** เพราะถูกเสียงพื้นหลังย่าน `200–1250 Hz` กลบ "
+        "- เสียงเตาฟู่แรงดันสูงมีพลังงานเด่นชัดเจนในย่าน **`2 kHz – 5 kHz`** (ยอดแหลมที่ **`3.15 kHz` และ `4 kHz`** สูงกว่าพื้นเสียง `+5 ถึง +9.8 dB` และตกฮวบเหนือ `5 kHz` สูงกว่าค่าเฉลี่ย `10–12.5 kHz` `+3 ถึง +7.7 dB`) "
+        "ขณะที่ค่า **Broadband `dBA` (`LA90`) เปลี่ยนเพียงเล็กน้อย** เพราะถูกเสียงพื้นหลังเมืองย่าน `63–1250 Hz` กลบ "
         "ดังนั้นหลักฐาน **IEC 61260 1/3-Octave `L90`** และ Spectrogram จึงจำเป็นอย่างยิ่งควบคู่กับค่า `dBA`"
     )
     lines.append("")
@@ -626,6 +644,7 @@ def main() -> int:
         raise SystemExit("No rows matched time filter")
 
     win_l90 = df_win[l90_cols].to_numpy(dtype=float)
+    win_floor = floor_mat[mask]
     quiet_vec, quiet_la90, quiet_label = select_quiet_baseline(
         df_win["ts_dt"], win_l90, df_win["la90_eff"].to_numpy(dtype=float), args.baseline
     )
@@ -633,7 +652,7 @@ def main() -> int:
     episodes = cluster_hf_episodes(
         df_win, win_l90, quiet_vec, quiet_la90, suffixes, gap_bridge_min=args.gap_bridge
     )
-    rejected = find_rejected_clusters(df_win, win_l90, quiet_vec, suffixes)
+    rejected = find_rejected_clusters(df_win, win_l90, win_floor, quiet_vec, suffixes)
 
     date_str = df_win["ts_dt"].iloc[0].strftime("%Y-%m-%d")
     out_dir = args.out_dir if args.out_dir is not None else Path("reports") / date_str
@@ -643,7 +662,9 @@ def main() -> int:
     md_path = out_dir / f"{date_str}_evidence_report.md"
     ep_csv_path = out_dir / f"{date_str}_hf_episodes.csv"
 
-    plot_evidence_spectrogram(df_win, win_l90, quiet_vec, quiet_label, episodes, disp_labels, png_path, unit_lbl)
+    plot_evidence_spectrogram(
+        df_win, win_l90, quiet_vec, quiet_label, episodes, rejected, disp_labels, png_path, unit_lbl
+    )
 
     ep_rows = [
         {
@@ -678,9 +699,9 @@ def main() -> int:
         schema_label,
     )
 
-    full_alerts_before_1845 = int(((df["ts_dt"].dt.strftime("%H:%M") < "18:45") & df["hf_alert"]).sum())
+    evening_alerts = int(((df["ts_dt"].dt.strftime("%H:%M") >= "18:42") & df["hf_alert"]).sum())
     print(f"[OK] Schema: {schema_label} | Full rows: {len(df)} | Window rows: {len(df_win)}")
-    print(f"[OK] Full-day alerts before 18:45 (False-Positive check): {full_alerts_before_1845}")
+    print(f"[OK] Evening alerts >=18:42 (Cricket/Ultrasonic False-Positive check): {evening_alerts}")
     print(f"[OK] Quiet Baseline: {quiet_label} (LA90={quiet_la90:.1f})")
     print(f"[OK] Detected HF Episodes ({len(episodes)}, active={sum(e.active_min for e in episodes)}m):")
     for ep in episodes:

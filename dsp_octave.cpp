@@ -24,7 +24,13 @@ constexpr float   INV_PCM_FULL_SCALE  = 1.0f / PCM_FULL_SCALE;
 constexpr float   THEORETICAL_SINE_DB = -3.0103f;
 constexpr float   SELF_TEST_TOL_DB    = 0.5f;
 constexpr uint8_t BAND_IDX_1K         = 12;
+constexpr uint8_t BAND_IDX_2K         = 15;
+constexpr uint8_t BAND_IDX_3K15       = 17;
 constexpr uint8_t BAND_IDX_4K         = 18;
+constexpr uint8_t BAND_IDX_5K         = 19;
+constexpr uint8_t BAND_IDX_6K3        = 20;
+constexpr uint8_t BAND_IDX_10K        = 22;
+constexpr uint8_t BAND_IDX_12K5       = 23;
 constexpr uint8_t BAND_IDX_16K        = 24;
 
 // IEC 61672-1 A-weighting response at 1k, 4k, 16k Hz (dB relative to 1 kHz)
@@ -96,6 +102,10 @@ float    s_min_laf_max_pow = 0.0f;
 float    s_min_las_max_pow = 0.0f;
 uint32_t s_min_clips       = 0;
 
+uint8_t  s_burner_consec_mins = 0;
+uint8_t  s_burner_grace_used  = 0;
+bool     s_burner_alert_state = false;
+
 inline float powerToDb(float power, float offset_db) {
   const float clamped = (power > DBFS_POWER_EPSILON) ? power : DBFS_POWER_EPSILON;
   return 10.0f * log10f(clamped) + offset_db;
@@ -158,70 +168,65 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                         uint8_t *out_peak_band,
                         float *out_prom_db,
                         float *out_emerg_db) {
-  // Apply per-band trim relative to hardware noise floor (global SPL offset invariant)
+  (void)raw_leq;  // Daytime passing traffic raises Leq-L90; use L90 persistence instead
+
+  // Compute gain-aware per-band emergence above hardware self-noise floor
   float l90_eff[OCTAVE_BAND_COUNT];
-  float leq_eff[OCTAVE_BAND_COUNT];
+  float ex[OCTAVE_BAND_COUNT];
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
-    const float b_trim = Calibration_GetBandOffsetDb(b);
-    l90_eff[b] = raw_l90[b] + b_trim;
-    leq_eff[b] = raw_leq[b] + b_trim;
+    l90_eff[b] = raw_l90[b] + Calibration_GetBandOffsetDb(b);
+    ex[b]      = l90_eff[b] - AnechoicOctL90Dbfs(b);
   }
 
-  // Mid-HF reference anchor: mean L90 over 3.15k, 4k, 5k, 6.3k Hz (indices 17..20)
-  const float mid_anchor = 0.25f * (l90_eff[17] + l90_eff[18] + l90_eff[19] + l90_eff[20]);
+  // Core burner hump metrics (3.15k/4k vs 6.3k and avg(10k, 12.5k)); excludes 8k/16k/20k
+  const float core_peak_l90 = fmaxf(l90_eff[BAND_IDX_3K15], l90_eff[BAND_IDX_4K]);
+  const float core_peak_ex  = fmaxf(ex[BAND_IDX_3K15], ex[BAND_IDX_4K]);
+  const float hf_ref_l90    = 0.5f * (l90_eff[BAND_IDX_10K] + l90_eff[BAND_IDX_12K5]);
+  const float hf_ref_ex     = 0.5f * (ex[BAND_IDX_10K] + ex[BAND_IDX_12K5]);
+  const float hump_vs_hf    = core_peak_l90 - hf_ref_l90;
+  const float hump_vs_6k3   = core_peak_l90 - l90_eff[BAND_IDX_6K3];
 
-  bool    alert_hit   = false;
-  uint8_t best_band   = HF_DET_START_BAND;
-  float   best_prom   = -99.9f;
-  float   best_emerg  = -99.9f;
+  const bool raw_burner_hit = (core_peak_ex >= BURNER_MIN_EMERG_DB) &&
+                              (ex[BAND_IDX_4K] >= BURNER_MIN_4K_EMERG_DB) &&
+                              (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB) &&
+                              (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB) &&
+                              (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB);
 
-  uint8_t disp_band   = HF_DET_START_BAND;
-  float   disp_prom   = -99.9f;
-  float   disp_emerg  = -99.9f;
-
-  for (uint8_t b = HF_DET_START_BAND; b < OCTAVE_BAND_COUNT; ++b) {
-    const float emerg = l90_eff[b] - AnechoicOctL90Dbfs(b);
-    const float crest = leq_eff[b] - l90_eff[b];
-
-    const float p1_ref = (b + 1 < OCTAVE_BAND_COUNT)
-                             ? (0.5f * (l90_eff[b - 1] + l90_eff[b + 1]))
-                             : l90_eff[b - 1];
-    const float p1 = l90_eff[b] - p1_ref;
-
-    // Two-band jet peak prominence handles hiss straddling two adjacent bands when bounded above
-    float adj_prom = p1;
-    if (b + 2 < OCTAVE_BAND_COUNT) {
-      const float p2 = fminf(l90_eff[b], l90_eff[b + 1]) - (0.5f * (l90_eff[b - 1] + l90_eff[b + 2]));
-      if (p2 > adj_prom) {
-        adj_prom = p2;
-      }
+  if (raw_burner_hit) {
+    if (s_burner_consec_mins < 255U) {
+      s_burner_consec_mins++;
     }
-
-    const float mid_prom = l90_eff[b] - mid_anchor;
-
-    if (adj_prom > disp_prom) {
-      disp_prom  = adj_prom;
-      disp_emerg = emerg;
-      disp_band  = b;
+    s_burner_grace_used = 0;
+    if (s_burner_consec_mins >= BURNER_MIN_CONSEC_MINS) {
+      s_burner_alert_state = true;
     }
+  } else if (s_burner_alert_state &&
+             s_burner_grace_used < BURNER_GRACE_DIP_MINS &&
+             core_peak_ex >= BURNER_MIN_EMERG_DB) {
+    // Allow 1-minute transient bird/vehicle mask in 6.3k/10-12.5k while burner energy stays elevated
+    s_burner_grace_used++;
+  } else {
+    s_burner_alert_state = false;
+    s_burner_consec_mins = 0;
+    s_burner_grace_used  = 0;
+  }
 
-    if (emerg >= HF_DET_MIN_EMERG_DB &&
-        crest <= HF_DET_MAX_CREST_DB &&
-        adj_prom >= HF_DET_MIN_ADJ_PROM_DB &&
-        mid_prom >= HF_DET_MIN_MID_PROM_DB) {
-      if (!alert_hit || adj_prom > best_prom) {
-        alert_hit  = true;
-        best_prom  = adj_prom;
-        best_emerg = emerg;
-        best_band  = b;
-      }
+  // Dominant band among 2k, 3.15k, 4k, 5k (highest emergence above hardware floor)
+  static const uint8_t kTargetBands[] = { BAND_IDX_2K, BAND_IDX_3K15, BAND_IDX_4K, BAND_IDX_5K };
+  uint8_t dom_band = BAND_IDX_4K;
+  float   dom_ex   = -999.0f;
+  for (uint8_t i = 0; i < sizeof(kTargetBands) / sizeof(kTargetBands[0]); ++i) {
+    const uint8_t b = kTargetBands[i];
+    if (ex[b] > dom_ex) {
+      dom_ex   = ex[b];
+      dom_band = b;
     }
   }
 
-  *out_alert     = alert_hit;
-  *out_peak_band = alert_hit ? best_band : disp_band;
-  *out_prom_db   = alert_hit ? best_prom : disp_prom;
-  *out_emerg_db  = alert_hit ? best_emerg : disp_emerg;
+  *out_alert     = s_burner_alert_state;
+  *out_peak_band = dom_band;
+  *out_prom_db   = hump_vs_hf;
+  *out_emerg_db  = core_peak_ex;
 }
 
 void processWindowFrame(const float *frame_x,
@@ -389,6 +394,10 @@ void DspOctave_ResetState() {
   s_min_laf_max_pow = 0.0f;
   s_min_las_max_pow = 0.0f;
   s_min_clips       = 0;
+
+  s_burner_consec_mins = 0;
+  s_burner_grace_used  = 0;
+  s_burner_alert_state = false;
 }
 
 bool DspOctave_RunSelfTest(OctaveSelfTestResult_t *out_result) {
@@ -703,7 +712,7 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
   const float cal_ofs  = Calibration_GetOffsetDb();
   const float gain_db  = (sys_info != nullptr) ? sys_info->gain_db : ES7210_MIC_GAIN_DB;
   const unsigned mark  = (sys_info != nullptr && sys_info->marker) ? 1U : 0U;
-  const char *hf_band  = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "8k";
+  const char *hf_band  = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
   const uint32_t hf_day = (sys_info != nullptr) ? sys_info->hf_events_today : 0UL;
   size_t pos = 0;
 

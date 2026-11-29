@@ -12,6 +12,21 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 
 ---
 
+## [0.4.1] - 2026-11-29 (Phase 4 Burner Detector Retargeting)
+
+### Changed
+- **Retargeted On-Device & Offline Gas Burner Detector to Verified `2 kHz – 5 kHz` Signature (`config.h`, `dsp_octave.cpp`, `tools/analyze_noise_log.py`):**
+  - Replaced `8 kHz – 20 kHz` narrowband targeting (`HF_DET_START_BAND = 21`) with empirical `3.15 kHz / 4 kHz` spectral hump detection based on two days of outdoor ground-truth logs (`2026-11-28.csv` at `+24 dB` and `2026-11-29.csv` at `+33 dB` with `KEY` markers).
+  - Strictly excludes `8 kHz` nighttime crickets and `16–20 kHz` evening ultrasonic insects from triggering `hf_alert` (all `26` bands continue logging to CSV/JSON).
+  - Per-minute candidate thresholds against gain-scaled `AnechoicOctL90Dbfs(b)`: `core_peak_ex >= 5.0 dB`, `ex_4k >= 4.5 dB`, `max(3.15k, 4k) - avg(10k, 12.5k) >= 3.0 dB`, `max(3.15k, 4k) - 6.3k >= 1.5 dB`, and `avg(ex_10k, ex_12.5k) <= 4.0 dB` (hard rejection for broadband water hose / spray bursts).
+  - Replaced tight `Leq - L90 <= 2.5 dB` stationarity gate (which caused daytime false negatives under passing traffic/birds) with `BURNER_MIN_CONSEC_MINS = 3` consecutive candidate minutes plus a `1`-minute grace dip (`core_peak_ex >= 5.0 dB`).
+  - Telemetry semantics (preserving CSV/JSON field names & 72-column schema): `hf_band_hz` now reports the dominant band among `2k`, `3.15k`, `4k`, `5k`; `hf_prom_db` reports the spectral hump above `avg(10k, 12.5k)`; fallback band updated from `"8k"` to `"4k"`.
+- **RLCD Alert UI (`display_ui.cpp`):** Updated right card alert banner to `! BURNER ALERT (%sHz) !` and sub-label to `BRN(%s):%+4.1fdB Day:%lum`.
+- **Offline Evidence Analyzer (`tools/analyze_noise_log.py`):** Mirrored exact `v0.4.1` burner detector state machine, classified 4 separate rejected confounder categories (`8 kHz` crickets, `16–20 kHz` ultrasonic, broadband water spray/fountain/hose, low-frequency AC/pump machinery), and updated Panel 3 plots (`4k` / `3.15k` vs `10–12.5k` avg & burner hump).
+- **Documentation Sync:** Aligned actual Phase 4 MicroSD CSV column count (`72` columns: `18` scalar + `26 leq_*` + `26 l90_*` + `2 vbat_mv,rssi`) across `SPEC.md`, `README.md`, and `TODO.md`, and updated `TODO.md` §1.1 statuses completed in Phase 4.
+
+---
+
 ## [0.4.0] - 2026-11-28 (Phase 4)
 **Git commit:** `c91cd2b`
 

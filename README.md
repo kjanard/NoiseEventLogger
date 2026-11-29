@@ -14,9 +14,9 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 - **Real-Time Core 1 DSP (`esp-dsp` + Time-Domain IEC 61672-1):**
   - `4096`-pt Hann-windowed FFT (`hop = 3000`, `16 frames/s`, $\Delta f = 11.71875\text{ Hz}$) into **26 IEC 61260 1/3-octave bands (`63 Hz – 20 kHz`)** with boot Parseval self-test (`1k`, `4k`, `16k`).
   - Sample-by-sample 4-biquad DF2T **A-weighting** filter ($\le \pm 0.0012\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
-- **Automatic HF Jet Nuisance Detector (`hf_alert`):** Flags stationary narrowband `8 kHz – 20 kHz` $L_{90}$ emissions (`>= 6.0 dB` above anechoic floor, $L_{eq} - L_{90} \le 2.5\text{ dB}$, adjacent prominence `>= 4.0 dB`, `>= 3.8 dB` over `3.15–6.3 kHz`), rejecting broadband water splashes and compressors while counting `hf_events_today`.
+- **Automatic Gas Burner Nuisance Detector (`hf_alert`, `v0.4.1`):** Flags persistent `2 kHz – 5 kHz` (`3.15k`/`4k`) $L_{90}$ spectral hump emissions (`>= 5.0 dB` above gain-scaled floor, `>= 3.0 dB` above `10–12.5 kHz`, `>= 1.5 dB` above `6.3 kHz`, `3`-minute persistence) while rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, water spray, and compressors.
 - **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP, waking once every `24 h` to re-sync.
-- **Manual Marker (`KEY`), Schema-Safe CSV & Low-Battery Deep Sleep:** `KEY` (`GPIO 18`) toggles live ground-truth `marker`; MicroSD writes 69-column daily CSVs (protecting older headers automatically); battery $\le 3350\text{ mV}$ for `3` consecutive minutes safely unmounts SD and enters Deep Sleep.
+- **Manual Marker (`KEY`), Schema-Safe CSV & Low-Battery Deep Sleep:** `KEY` (`GPIO 18`) toggles live ground-truth `marker`; MicroSD writes 72-column daily CSVs (protecting older headers automatically); battery $\le 3350\text{ mV}$ for `3` consecutive minutes safely unmounts SD and enters Deep Sleep.
 
 ---
 
@@ -34,7 +34,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 
 ### Broadband & Alert Cards
 - **Left Card (`LIVE 1s`):** Shows `1s LAeq (dBA)` when calibrated (`LIVE 1s LAeq (dBA)`) or broadband `dBFS` when uncalibrated (`LIVE 1s LEQ (dBFS)`), plus `LAFmax`/`LZ` (calibrated) or `A-wt`/`Pk` (uncalibrated), `1m` running averages (`1m Avg: Warmup XX/60s` during the first minute), and an inverted **`OVL`** badge if ADC clipping occurs.
-- **Right Card (`1m L90 FLOOR` / `! HF JET ALERT (<band>Hz) !`):** Displays 1-minute stationary background floor (`la90` or `bb_l90`), HF peak band prominence & daily active alert minutes (`HF(16k):+X.XdB Day:Xm`), plus second countdown `Sec:XX/60`, clip/queue counters (`Clp:X Q:X`), or **`OVL!`** / **`UR`** badges. When the HF jet detector triggers, the card header inverts to `! HF JET ALERT (...) !`.
+- **Right Card (`1m L90 FLOOR` / `! BURNER ALERT (<band>Hz) !`):** Displays 1-minute stationary background floor (`la90` or `bb_l90`), dominant `2–5 kHz` hump above `10–12.5 kHz` & daily active alert minutes (`BRN(4k):+X.XdB Day:Xm`), plus second countdown `Sec:XX/60`, clip/queue counters (`Clp:X Q:X`), or **`OVL!`** / **`UR`** badges. When the burner detector triggers, the card header inverts to `! BURNER ALERT (...) !`.
 
 ### 26-Band Spectrum Graph (`63 Hz – 20 kHz`)
 - `G:+33dB`: Configured fixed `ES7210` mic PGA gain (`ES7210_MIC_GAIN_DB`).
@@ -85,7 +85,7 @@ No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrat
 
 - **MicroSD Path:** `/logs/YYYY-MM-DD.csv` (`unsynced.csv` if RTC/NTP has not set year $\ge 2026$).
   - If an existing same-date CSV uses an older 56/67-column header, Phase 4 automatically protects it by writing to `_p4.csv` (or `_p4v2.csv`).
-- **69 CSV Columns (`1`-minute cadence):**
+- **72 CSV Columns (`1`-minute cadence):**
   `ts,uptime_s,unit,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k (26),l90_63..l90_20k (26),vbat_mv,rssi`
 - **Serial & HTTP JSON (`HTTP_JSON_SLOT_SIZE = 1536`):**
   Includes `"device_id"`, `"ts"`, `"uptime_s"`, `"unit"`, `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{leq,l90,peak,laeq,la90,laf_max,las_max,clips,ovl,ur}`, `"hf":{alert,band,prom_db,emerg_db,min_today}`, 26-element `"oct_leq"` / `"oct_l90"`, and `"sys":{vbat_mv,rssi,sd_ok}`. When Wi-Fi is sleeping/off, `"rssi"` reports `-127`.
@@ -111,7 +111,7 @@ NoiseEventLogger/
 ├── audio_capture.h / .cpp  # I2S TDM (48 kHz) + fixed-gain ES7210 driver
 ├── dsp_octave.h / .cpp     # esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
 ├── rtc_time.h / .cpp       # PCF85063 driver + NTP sync (UTC+7 / ICT-7)
-├── storage_log.h / .cpp    # SD_MMC 1-bit 69-column daily CSV logger (schema-safe)
+├── storage_log.h / .cpp    # SD_MMC 1-bit 72-column daily CSV logger (schema-safe)
 ├── network_sync.h / .cpp   # Non-blocking Wi-Fi (NTP-only auto WIFI_OFF) & 1536B HTTP queue
 └── display_ui.h / .cpp     # ST7305 400x300 26-band RLCD driver & live spectrum UI
 ```
