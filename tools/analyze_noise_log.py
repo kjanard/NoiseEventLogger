@@ -42,11 +42,19 @@ BAND_DISPLAY_LABELS_26 = [
     "16k", "20k",
 ]
 
-ANECHOIC_FLOOR_DBFS_26 = np.array([
+# Phase 3 historical anechoic self-noise baseline (32 kHz, +24.0 dB PGA, 24 bands)
+ANECHOIC_FLOOR_DBFS_24_G24 = np.array([
     -94.2, -92.3, -92.8, -93.7, -92.3, -92.8, -93.2, -92.8,
     -93.6, -94.2, -94.2, -94.5, -95.0, -95.2, -95.5, -95.9,
     -95.8, -96.0, -96.0, -95.8, -95.6, -95.2, -94.7, -93.9,
-    -90.5, -90.7,
+], dtype=float)
+
+# Phase 4 verified anechoic self-noise baseline (48 kHz, +33.0 dB PGA, 26 bands)
+ANECHOIC_FLOOR_DBFS_26_G33 = np.array([
+    -87.0, -83.6, -84.1, -85.0, -82.6, -84.1, -85.2, -84.0,
+    -84.8, -85.6, -85.2, -85.8, -86.4, -86.6, -86.8, -87.1,
+    -87.3, -87.3, -87.4, -87.3, -87.0, -86.8, -86.3, -85.5,
+    -82.9, -84.3,
 ], dtype=float)
 
 # Standard IEC 61672-1 A-weighting gains (dB) at nominal 1/3-octave centers
@@ -66,6 +74,20 @@ BURNER_MAX_HF_SPRAY_EX_DB = 4.0   # avg(ex_10k, ex_12k5) <= 4.0 dB
 BURNER_MIN_CONSEC_MINS = 3        # Consecutive candidate mins before asserting alert
 BURNER_GRACE_DIP_MINS = 1         # 1-minute transient dip allowed while core_peak_ex >= 5.0
 TARGET_BAND_INDICES = (15, 17, 18, 19)  # 2k, 3.15k, 4k, 5k
+EPISODE_COLUMNS = [
+    "episode_id",
+    "start_ts",
+    "end_ts",
+    "span_min",
+    "active_min",
+    "dominant_band_hz",
+    "max_l90",
+    "mean_l90",
+    "max_delta_quiet_db",
+    "max_prom_db",
+    "mean_crest_db",
+    "delta_la90_dba",
+]
 
 
 @dataclass
@@ -108,6 +130,7 @@ def detect_hf_minutes(
     leq_mat: np.ndarray,
     floor_mat: np.ndarray,
     suffixes: List[str],
+    ts_dt: Optional[pd.Series] = None,
 ) -> pd.DataFrame:
     """Apply the v0.4.1 2-5 kHz gas burner hump detector + L90 persistence across every row."""
     n_rows = l90_mat.shape[0]
@@ -140,6 +163,13 @@ def detect_hf_minutes(
     alert_active = False
 
     for i in range(n_rows):
+        if ts_dt is not None and i > 0:
+            dt_min = (ts_dt.iloc[i] - ts_dt.iloc[i - 1]).total_seconds() / 60.0
+            if dt_min > 2.5:
+                alert_active = False
+                consec_mins = 0
+                grace_used = 0
+
         if raw_hits[i]:
             consec_mins = min(255, consec_mins + 1)
             grace_used = 0
@@ -271,10 +301,11 @@ def find_rejected_clusters(
     floor_mat: np.ndarray,
     quiet_vec: np.ndarray,
     suffixes: List[str],
+    has_valid_floor: bool = True,
 ) -> List[RejectedCluster]:
     """Classify non-target confounder clusters rejected by the 2-5 kHz burner detector."""
     delta_mat = l90_mat - quiet_vec
-    ex = l90_mat - floor_mat
+    ex = (l90_mat - floor_mat) if has_valid_floor else delta_mat
     non_alert = ~df["hf_alert"].to_numpy()
     ts = df["ts_dt"]
     n_bands = l90_mat.shape[1]
@@ -594,6 +625,17 @@ def main() -> int:
     parser.add_argument("--end", type=str, default=None, help="Optional filter end time HH:MM")
     parser.add_argument("--baseline", type=str, default=None, help="Optional quiet baseline HH:MM-HH:MM")
     parser.add_argument("--gap-bridge", type=int, default=3, help="Max gap (minutes) bridged within one episode")
+    parser.add_argument(
+        "--cal-offset",
+        type=float,
+        default=None,
+        help="Calibration offset (dB, e.g. 120.5) for dBSPL CSVs lacking a cal_db column",
+    )
+    parser.add_argument(
+        "--use-device-alert",
+        action="store_true",
+        help="Use on-device hf_alert/hf_band_hz/hf_prom_db columns from CSV instead of recomputing",
+    )
     args = parser.parse_args()
 
     df = pd.read_csv(args.csv_path)
@@ -609,9 +651,24 @@ def main() -> int:
     suffixes = BAND_SUFFIXES_26[:n_bands]
     disp_labels = BAND_DISPLAY_LABELS_26[:n_bands]
     gain_vec = df["gain_db"].astype(float).to_numpy() if "gain_db" in df.columns else np.full(len(df), 24.0, dtype=float)
-    floor_mat = ANECHOIC_FLOOR_DBFS_26[:n_bands][None, :] + (gain_vec - 24.0)[:, None]
+    if has_p4_bands:
+        floor_mat = ANECHOIC_FLOOR_DBFS_26_G33[None, :] + (gain_vec - 33.0)[:, None]
+    else:
+        floor_mat = ANECHOIC_FLOOR_DBFS_24_G24[None, :] + (gain_vec - 24.0)[:, None]
     unit_lbl = str(df["unit"].iloc[0]) if "unit" in df.columns else "dBFS"
     schema_label = f"Phase 4 (26-band 63 Hz–20 kHz, gain={gain_vec[0]:.1f} dB)" if has_p4_bands else "Phase 3 (24-band 63 Hz–12.5 kHz)"
+
+    if "cal_db" in df.columns:
+        cal_vec = pd.to_numeric(df["cal_db"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        floor_mat = floor_mat + cal_vec[:, None]
+        has_valid_floor = True
+    elif args.cal_offset is not None:
+        floor_mat = floor_mat + float(args.cal_offset)
+        has_valid_floor = True
+    elif unit_lbl.strip().lower() in ("dbspl", "dba"):
+        has_valid_floor = False
+    else:
+        has_valid_floor = True
 
     l90_cols = [f"l90_{s}" for s in suffixes]
     leq_cols = [f"leq_{s}" for s in suffixes]
@@ -626,10 +683,51 @@ def main() -> int:
         df["la90_eff"] = compute_spectral_a_weighted(full_l90, n_bands)
         df["laeq_eff"] = compute_spectral_a_weighted(full_leq, n_bands)
 
-    # Run HF detector across ALL rows first (used both for full-day false-positive check and filtered window)
-    det_full = detect_hf_minutes(full_l90, full_leq, floor_mat, suffixes)
-    for col in det_full.columns:
-        df[col] = det_full[col]
+    # Run HF detector across ALL rows (or fall back to device hf_alert for un-offset dBSPL CSVs)
+    if args.use_device_alert or not has_valid_floor:
+        if "hf_alert" not in df.columns:
+            raise SystemExit(
+                f"CSV unit is '{unit_lbl}' without a 'cal_db' column or 'hf_alert' column. "
+                "Pass --cal-offset <dB> to compare against the anechoic self-noise floor."
+            )
+        if not has_valid_floor:
+            print(
+                f"[WARN] CSV unit is '{unit_lbl}' without 'cal_db' or '--cal-offset'; "
+                "using on-device hf_alert columns and quiet baseline for confounder classification."
+            )
+        label_to_suffix = dict(zip(BAND_DISPLAY_LABELS_26, BAND_SUFFIXES_26))
+        band_to_i = {s: i for i, s in enumerate(suffixes)}
+        raw_bands = (
+            df["hf_band_hz"].astype(str).tolist()
+            if "hf_band_hz" in df.columns
+            else ["4k"] * len(df)
+        )
+        peak_bands = [label_to_suffix.get(b.strip(), b.strip()) for b in raw_bands]
+        peak_bands = [b if b in band_to_i else "4k" for b in peak_bands]
+
+        core_peak_l90 = np.maximum(full_l90[:, 17], full_l90[:, 18])
+        hf_ref_l90 = 0.5 * (full_l90[:, 22] + full_l90[:, 23])
+        df["hf_alert"] = (
+            pd.to_numeric(df["hf_alert"], errors="coerce").fillna(0).astype(int).astype(bool)
+        )
+        df["hf_band"] = peak_bands
+        df["hf_peak_l90"] = core_peak_l90
+        df["hf_ref_l90"] = hf_ref_l90
+        df["hf_prom_db"] = (
+            pd.to_numeric(df["hf_prom_db"], errors="coerce").fillna(
+                pd.Series(core_peak_l90 - hf_ref_l90, index=df.index)
+            )
+            if "hf_prom_db" in df.columns
+            else (core_peak_l90 - hf_ref_l90)
+        )
+        df["hf_crest_db"] = [
+            float(full_leq[i, band_to_i[b]] - full_l90[i, band_to_i[b]])
+            for i, b in enumerate(peak_bands)
+        ]
+    else:
+        det_full = detect_hf_minutes(full_l90, full_leq, floor_mat, suffixes, ts_dt=df["ts_dt"])
+        for col in det_full.columns:
+            df[col] = det_full[col]
 
     # Apply optional --start / --end window
     df_win = df.copy()
@@ -652,7 +750,9 @@ def main() -> int:
     episodes = cluster_hf_episodes(
         df_win, win_l90, quiet_vec, quiet_la90, suffixes, gap_bridge_min=args.gap_bridge
     )
-    rejected = find_rejected_clusters(df_win, win_l90, win_floor, quiet_vec, suffixes)
+    rejected = find_rejected_clusters(
+        df_win, win_l90, win_floor, quiet_vec, suffixes, has_valid_floor=has_valid_floor
+    )
 
     date_str = df_win["ts_dt"].iloc[0].strftime("%Y-%m-%d")
     out_dir = args.out_dir if args.out_dir is not None else Path("reports") / date_str
@@ -683,7 +783,7 @@ def main() -> int:
         }
         for ep in episodes
     ]
-    pd.DataFrame(ep_rows).to_csv(ep_csv_path, index=False, encoding="utf-8")
+    pd.DataFrame(ep_rows, columns=EPISODE_COLUMNS).to_csv(ep_csv_path, index=False, encoding="utf-8")
 
     write_markdown_report(
         df,

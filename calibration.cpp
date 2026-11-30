@@ -68,7 +68,7 @@ void printStatus(const SecondReport_t *latest_sec, bool has_sec) {
                 cal ? "dBSPL" : "dBFS",
                 ofs);
 
-  char line[256];
+  char line[384];
   int pos = snprintf(line, sizeof(line), "[CAL] band_ofs:");
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT && pos > 0 && static_cast<size_t>(pos) < sizeof(line); ++b) {
     const float bo = s_band_offset_db[b].load(std::memory_order_relaxed);

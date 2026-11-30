@@ -28,6 +28,7 @@ bool     s_sd_ok                = false;
 uint32_t s_last_mount_try       = 0;
 char     s_last_path[48]        = "NONE";
 char     s_verified_p4_path[48] = "";
+char     s_verified_date[16]    = "";
 uint32_t s_last_file_bytes      = 0;
 
 bool appendFmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
@@ -57,6 +58,7 @@ const char *cardTypeName(uint8_t t) {
 bool mountSdMmc() {
   s_last_mount_try = millis();
   s_verified_p4_path[0] = '\0';
+  s_verified_date[0] = '\0';
   SD_MMC.end();
   if (!SD_MMC.setPins(PIN_SDMMC_CLK, PIN_SDMMC_CMD, PIN_SDMMC_D0)) {
     Serial.println("[SD] SD_MMC.setPins failed");
@@ -127,6 +129,7 @@ void StorageLog_Shutdown() {
     SD_MMC.end();
     s_sd_ok = false;
     s_verified_p4_path[0] = '\0';
+    s_verified_date[0] = '\0';
     Serial.println("[SD] Safely unmounted SD_MMC");
   }
 }
@@ -147,19 +150,23 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
 
   char path[48] = {};
   const char *safe_date = (date_ymd != nullptr && date_ymd[0] != '\0') ? date_ymd : "unsynced";
-  snprintf(path, sizeof(path), "%s/%s.csv", LOG_DIR_PATH, safe_date);
+  if (strcmp(safe_date, s_verified_date) == 0 && s_verified_p4_path[0] != '\0') {
+    snprintf(path, sizeof(path), "%s", s_verified_p4_path);
+  } else {
+    snprintf(path, sizeof(path), "%s/%s.csv", LOG_DIR_PATH, safe_date);
 
-  if (!SD_MMC.exists(LOG_DIR_PATH)) {
-    SD_MMC.mkdir(LOG_DIR_PATH);
-  }
-
-  // Protect legacy 56/67-column CSV files from mixed-schema appends on the same date
-  if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
-    snprintf(path, sizeof(path), "%s/%s_p4.csv", LOG_DIR_PATH, safe_date);
-    if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
-      snprintf(path, sizeof(path), "%s/%s_p4v2.csv", LOG_DIR_PATH, safe_date);
+    if (!SD_MMC.exists(LOG_DIR_PATH)) {
+      SD_MMC.mkdir(LOG_DIR_PATH);
     }
-    Serial.printf("[SD] Previous CSV header mismatch -> writing schema to %s\n", path);
+
+    // Protect legacy 56/67-column CSV files from mixed-schema appends on the same date
+    if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
+      snprintf(path, sizeof(path), "%s/%s_p4.csv", LOG_DIR_PATH, safe_date);
+      if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
+        snprintf(path, sizeof(path), "%s/%s_p4v2.csv", LOG_DIR_PATH, safe_date);
+      }
+      Serial.printf("[SD] Previous CSV header mismatch -> writing schema to %s\n", path);
+    }
   }
 
   bool need_header = !SD_MMC.exists(path);
@@ -186,7 +193,7 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
   char row[1280];
   size_t pos = 0;
   const char *safe_ts = (ts_iso != nullptr && ts_iso[0] != '\0') ? ts_iso : "null";
-  const char *hf_band = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "8k";
+  const char *hf_band = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
 
   bool ok = appendFmt(row, sizeof(row), &pos,
                       "%s,%lu,%s,%.1f,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%s,%.1f",
@@ -233,6 +240,7 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
   f.close();
 
   snprintf(s_verified_p4_path, sizeof(s_verified_p4_path), "%s", path);
+  snprintf(s_verified_date, sizeof(s_verified_date), "%s", safe_date);
   snprintf(s_last_path, sizeof(s_last_path), "%s", path);
   s_last_file_bytes = new_size;
   Serial.printf("[SD] Appended %s (bytes=%lu%s)\n",

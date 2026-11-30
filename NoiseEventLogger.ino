@@ -45,6 +45,15 @@ std::atomic<uint32_t> s_i2sReadErrors{0};
 std::atomic<uint32_t> s_secQueueDropped{0};
 std::atomic<uint32_t> s_minQueueDropped{0};
 
+TaskHandle_t          s_audioTaskHandle = nullptr;
+std::atomic<bool>     s_audioStopRequested{false};
+std::atomic<bool>     s_audioTaskStopped{false};
+volatile bool         s_keyIrqPending = false;
+
+void IRAM_ATTR onKeyBtnFallingIrq() {
+  s_keyIrqPending = true;
+}
+
 uint32_t readBatteryMilliVolts() {
   uint32_t sum_mv = 0;
   for (uint8_t i = 0; i < BAT_ADC_SAMPLES; ++i) {
@@ -216,20 +225,38 @@ bool pollKeyButton() {
   static int s_last_raw = HIGH;
   static int s_stable_state = HIGH;
   static uint32_t s_last_edge_ms = 0;
+  static uint32_t s_last_toggle_ms = 0;
+
+  const uint32_t now_ms = millis();
+  if (s_keyIrqPending) {
+    s_keyIrqPending = false;
+    if ((now_ms - s_last_toggle_ms) >= 250UL) {
+      s_markerActive = !s_markerActive;
+      if (s_markerActive) {
+        s_markerLatchedThisMin = true;
+      }
+      s_last_toggle_ms = now_ms;
+      s_stable_state = LOW;
+      s_last_raw = LOW;
+      s_last_edge_ms = now_ms;
+      Serial.printf("[Marker] KEY button -> marker=%u\n", s_markerActive ? 1U : 0U);
+      return true;
+    }
+  }
 
   const int raw = digitalRead(PIN_BTN_KEY);
-  const uint32_t now_ms = millis();
   if (raw != s_last_raw) {
     s_last_raw = raw;
     s_last_edge_ms = now_ms;
   }
   if ((now_ms - s_last_edge_ms) >= KEY_DEBOUNCE_MS && raw != s_stable_state) {
     s_stable_state = raw;
-    if (s_stable_state == LOW) {
+    if (s_stable_state == LOW && (now_ms - s_last_toggle_ms) >= 250UL) {
       s_markerActive = !s_markerActive;
       if (s_markerActive) {
         s_markerLatchedThisMin = true;
       }
+      s_last_toggle_ms = now_ms;
       Serial.printf("[Marker] KEY button -> marker=%u\n", s_markerActive ? 1U : 0U);
       return true;
     }
@@ -243,6 +270,20 @@ void enterLowBatteryDeepSleep(uint32_t vbat_mv) {
                 LOW_BAT_CUTOFF_MV,
                 LOW_BAT_CONSECUTIVE_MIN);
   Serial.flush();
+
+  detachInterrupt(digitalPinToInterrupt(PIN_BTN_KEY));
+  if (s_audioTaskHandle != nullptr) {
+    s_audioStopRequested.store(true, std::memory_order_release);
+    const uint32_t wait_start = millis();
+    while (!s_audioTaskStopped.load(std::memory_order_acquire) &&
+           (millis() - wait_start) < 1500UL) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!s_audioTaskStopped.load(std::memory_order_acquire)) {
+      vTaskSuspend(s_audioTaskHandle);
+    }
+    s_audioTaskHandle = nullptr;
+  }
 
   StorageLog_Shutdown();
   WiFi.mode(WIFI_OFF);
@@ -267,7 +308,7 @@ void AudioDspTask(void *arg) {
   SecondReport_t sec_report = {};
   MinuteReport_t min_report = {};
 
-  for (;;) {
+  while (!s_audioStopRequested.load(std::memory_order_acquire)) {
     int32_t hop_peak_pcm = 0;
     uint32_t hop_clips = 0;
 
@@ -303,6 +344,10 @@ void AudioDspTask(void *arg) {
       }
     }
   }
+
+  memset(s_hop_buf, 0, sizeof(s_hop_buf));
+  s_audioTaskStopped.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
 }
 
 // Non-real-time Core 0 task: Calibration CLI, RTC/NTP, SD_MMC CSV, Wi-Fi/HTTP, RLCD
@@ -434,7 +479,7 @@ void SystemIoTask(void *arg) {
       refreshUiSnapshotAndDraw(readBatteryMilliVolts());
     }
 
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(20));
   }
 }
 
@@ -454,6 +499,9 @@ void setup() {
   // Release RLCD RST hold if waking from deep sleep & configure KEY button (GPIO 18)
   gpio_hold_dis(static_cast<gpio_num_t>(PIN_RLCD_RST));
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
+  delay(5);
+  s_keyIrqPending = false;
+  attachInterrupt(digitalPinToInterrupt(PIN_BTN_KEY), onKeyBtnFallingIrq, FALLING);
 
   // Keep speaker amplifier powered down during acoustic logging
   pinMode(PIN_PA_CTRL, OUTPUT);
@@ -551,7 +599,7 @@ void setup() {
                           AUDIO_DSP_TASK_STACK,
                           nullptr,
                           AUDIO_DSP_TASK_PRIO,
-                          nullptr,
+                          &s_audioTaskHandle,
                           AUDIO_DSP_TASK_CORE);
 
   xTaskCreatePinnedToCore(SystemIoTask,

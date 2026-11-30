@@ -1,5 +1,6 @@
 #include "display_ui.h"
 #include "board_pins.h"
+#include "calibration.h"
 #include "config.h"
 
 #include <driver/gpio.h>
@@ -612,7 +613,9 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
   // Contrast-inverting dashed Anechoic Self-Noise Floor reference curve across all 26 bands
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
     const int col_x   = PLOT_X + (static_cast<int>(b) * BAR_PITCH);
-    const float ref_db = AnechoicOctL90Dbfs(b) + (state.calibrated ? state.cal_offset_db : 0.0f);
+    const float ref_db = AnechoicOctL90Dbfs(b) +
+                         (state.calibrated ? state.cal_offset_db : 0.0f) +
+                         Calibration_GetBandOffsetDb(b);
     const int floor_h = dbToBarHeightPx(ref_db, db_min, db_max, PX_PER_DB);
     const int floor_y = PLOT_BOTTOM - floor_h;
     if (floor_y > PLOT_Y && floor_y < PLOT_BOTTOM) {
@@ -652,8 +655,11 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
   char footer[72];
   const char *sd_lbl = (state.sd_ok && state.sd_path != nullptr && state.sd_path[0] != '\0')
                          ? state.sd_path
-                         : (state.sd_ok ? "/logs ready" : "NO_SD");
-  snprintf(footer, sizeof(footer), "%s | Min#%lu | Up %02lu:%02lu:%02lu | SD:%s",
+                         : (state.sd_ok ? "ready" : "NO_SD");
+  if (strncmp(sd_lbl, "/logs/", 6) == 0) {
+    sd_lbl += 6;
+  }
+  snprintf(footer, sizeof(footer), "%s | #%lu | %02lu:%02lu:%02lu | SD:%s",
            DEVICE_ID,
            static_cast<unsigned long>(state.minute_count),
            static_cast<unsigned long>(up_h),

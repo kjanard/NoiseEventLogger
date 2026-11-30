@@ -2,7 +2,7 @@
 
 Privacy-preserving **26-band IEC 61260 1/3-octave acoustic noise event & spectrum logger** (`63 Hz – 20 kHz`) + **IEC 61672-1 A-weighting (`LAeq`, `LA90`, `LAFmax`, `LASmax`)** for the **Waveshare `ESP32-S3-RLCD-4.2`** (`ESP32-S3-WROOM-1-N16R8`, 16 MB Flash, 8 MB OPI PSRAM).
 
-Designed for continuous 24/7 deployment to separate stationary high-frequency jet emissions (`8 kHz – 20 kHz`, e.g., high-pressure gas burners / เตาฟู่) from broadband water spray and low-frequency compressor/traffic ambient noise.
+Designed for continuous 24/7 deployment to separate stationary high-frequency jet emissions (`2 kHz – 5 kHz`, e.g., high-pressure gas burners / เตาฟู่) from broadband water spray and low-frequency compressor/traffic ambient noise.
 
 > Release history & acoustic parameter changes are tracked in [CHANGELOG.md](CHANGELOG.md). Technical architecture & math are documented in [SPEC.md](SPEC.md).
 
@@ -13,7 +13,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 - **48 kHz Precision Acoustic Front-End:** `ES7210` dual-mic ADC in 4-slot TDM Master RX at `48,000 Hz` (`MCLK = 12.288 MHz`, `0 ppm` divider error on `PLL_F160M`), fixed manual PGA gain (`+33.0 dB` via `ES7210_MIC_GAIN_DB` / `REG 0x43..0x46 = 0x1B`), AGC and automute disabled.
 - **Real-Time Core 1 DSP (`esp-dsp` + Time-Domain IEC 61672-1):**
   - `4096`-pt Hann-windowed FFT (`hop = 3000`, `16 frames/s`, $\Delta f = 11.71875\text{ Hz}$) into **26 IEC 61260 1/3-octave bands (`63 Hz – 20 kHz`)** with boot Parseval self-test (`1k`, `4k`, `16k`).
-  - Sample-by-sample 4-biquad DF2T **A-weighting** filter ($\le \pm 0.0012\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
+  - Time-domain 4-biquad DF2T **A-weighting** filter (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
 - **Automatic Gas Burner Nuisance Detector (`hf_alert`, `v0.4.1`):** Flags persistent `2 kHz – 5 kHz` (`3.15k`/`4k`) $L_{90}$ spectral hump emissions (`>= 5.0 dB` above gain-scaled floor, `>= 3.0 dB` above `10–12.5 kHz`, `>= 1.5 dB` above `6.3 kHz`, `3`-minute persistence) while rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, water spray, and compressors.
 - **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP, waking once every `24 h` to re-sync.
 - **Manual Marker (`KEY`), Schema-Safe CSV & Low-Battery Deep Sleep:** `KEY` (`GPIO 18`) toggles live ground-truth `marker`; MicroSD writes 72-column daily CSVs (protecting older headers automatically); battery $\le 3350\text{ mV}$ for `3` consecutive minutes safely unmounts SD and enters Deep Sleep.

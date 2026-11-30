@@ -26,7 +26,7 @@ The primary analytical goal is to distinguish **continuous stationary mid-to-hig
 
 ### Phase 4 Additions (Implemented)
 - Sampling rate upgraded from $32000\text{ Hz}$ to $48000\text{ Hz}$ ($f_N = 24000\text{ Hz}$, `MCLK = 12.288 MHz` exact from `PLL_F160M`) with **26 IEC 61260 1/3-octave bands** ($63\text{ Hz}$ to $20\text{ kHz}$).
-- Time-domain **IEC 61672-1 A-weighting** 4-biquad DF2T IIR filter ($\le \pm 0.002\text{ dB}$ from $20\text{ Hz}$ to $20\text{ kHz}$) with exponential **Fast** ($\tau = 125\text{ ms}$) and **Slow** ($\tau = 1000\text{ ms}$) detectors (`LAeq`, `LA90`, `LAFmax`, `LASmax`, overload/under-range flags).
+- Time-domain **IEC 61672-1 A-weighting** 4-biquad DF2T IIR filter (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ from $20\text{ Hz}$ to $20\text{ kHz}$) with exponential **Fast** ($\tau = 125\text{ ms}$) and **Slow** ($\tau = 1000\text{ ms}$) detectors (`LAeq`, `LA90`, `LAFmax`, `LASmax`, overload/under-range flags).
 - NVS-backed SPL calibration (`calibration.h/.cpp`) supporting global offset and per-band frequency trim via non-blocking Serial commands (`CAL 94.0`, `CAL OFFSET`, `CAL BAND`, `CAL STATUS`, `CAL RESET`).
 - On-device **Gas Burner Nuisance Detector** (`2 kHz – 5 kHz` L90 hump above `6.3 kHz` & `10–12.5 kHz` + 3-minute L90 persistence) rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, broadband water spray, and low-frequency machinery.
 - Offline Python daily evidence analyzer & report generator (`tools/analyze_noise_log.py`).
@@ -111,6 +111,8 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
 ---
 
 ## 5. Acoustic & DSP Mathematical Specification
+
+> **Phase 4 Runtime Note:** Sections 5.1–5.5 document the original Phase 2/3 baseline ($32\text{ kHz}$ / 24 bands / `hop = 2000`, `MIC_GAIN_DB = 24.0`). In Phase 4 (`v0.4.0+`), runtime parameters in `config.h` were upgraded to $f_s = 48000\text{ Hz}$, $N = 4096$ ($\Delta f = 11.71875\text{ Hz}$), $H = 3000$ (`16 hops/s`), **26 bands** (`63 Hz – 20 kHz`, `63 Hz` = bin `5` at $58.59\text{ Hz}$), and `ES7210_MIC_GAIN_DB = 33.0`, directly re-measured across all 26 bands in the anechoic chamber (`v0.4.2`).
 
 ### 5.1 Sampling & FFT Parameters
 - **Sampling Rate ($f_s$):** $32000\text{ Hz}$ (preferred) or $48000\text{ Hz}$.
@@ -210,6 +212,23 @@ Measured over $120\text{ s}$ ($2$ consecutive 1-minute cycles at `MIC_GAIN_DB = 
 | 22 | `10k` | `-94.7` | `-94.6` | `0.10` |
 | 23 | `12.5k` | `-93.9` | `-93.8` | `0.08` |
 
+#### Phase 4 Empirical Self-Noise Baseline ($48\text{ kHz}$ / $+33.0\text{ dB}$ / 26 Bands)
+Measured over $180\text{ s}$ ($3$ clean consecutive 1-minute cycles at `ES7210_MIC_GAIN_DB = 33.0`, $f_s = 48\text{ kHz}$, `FFT = 4096`, `hop = 3000`, 1 Hz RLCD SPI DMA active, `SD_MMC` 1-bit active, `v0.4.2`):
+- **Broadband (`bb`):** $L_{eq} = -70.3\text{ dBFS}$ (`1s mean = -70.25 dBFS`, $\sigma = 0.138\text{ dB}$), $L_{90} = -70.4\text{ dBFS}$, $L_{\text{peak,max}} = -55.0\text{ dBFS}$, `clips = 0`.
+- **A-weighted:** $LA_{eq} = -74.2\text{ dBFS}$ (`1s mean = -74.18 dBFS`, $\sigma = 0.063\text{ dB}$), $LA_{90} = -74.2\text{ dBFS}$, $LAF_{\max} = -73.7\text{ dBFS}$, $LAS_{\max} = -74.1\text{ dBFS}$.
+
+| Band | `63` | `80` | `100` | `125` | `160` | `200` | `250` | `315` | `400` | `500` | `630` | `800` | `1k` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **$L_{90}$ (dBFS)** | `-87.0` | `-83.6` | `-84.1` | `-85.0` | `-82.6` | `-84.1` | `-85.2` | `-84.0` | `-84.8` | `-85.6` | `-85.2` | `-85.8` | `-86.4` |
+| **$L_{eq}$ (dBFS)** | `-85.4` | `-82.3` | `-82.9` | `-83.7` | `-81.7` | `-83.2` | `-84.3` | `-83.3` | `-84.1` | `-85.0` | `-84.8` | `-85.3` | `-86.0` |
+| **1s $\sigma$ (dB)** | `1.14` | `0.95` | `0.94` | `0.94` | `0.72` | `0.66` | `0.65` | `0.56` | `0.54` | `0.50` | `0.41` | `0.38` | `0.33` |
+
+| Band | `1.25k` | `1.6k` | `2k` | `2.5k` | `3.15k` | `4k` | `5k` | `6.3k` | `8k` | `10k` | `12.5k` | `16k` | `20k` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **$L_{90}$ (dBFS)** | `-86.6` | `-86.8` | `-87.1` | `-87.3` | `-87.3` | `-87.4` | `-87.3` | `-87.0` | `-86.8` | `-86.3` | `-85.5` | `-82.9` | `-84.3` |
+| **$L_{eq}$ (dBFS)** | `-86.1` | `-86.4` | `-86.8` | `-87.0` | `-87.1` | `-87.1` | `-87.1` | `-86.9` | `-86.6` | `-86.2` | `-85.4` | `-82.8` | `-84.2` |
+| **1s $\sigma$ (dB)** | `0.30` | `0.28` | `0.25` | `0.22` | `0.20` | `0.17` | `0.16` | `0.15` | `0.13` | `0.12` | `0.10` | `0.08` | `0.08` |
+
 ---
 
 ## 6. Data Output Schemas
@@ -303,7 +322,7 @@ One compact JSON object per minute (no pretty-printing over network):
      - `AUDIO_SAMPLE_RATE_HZ = 48000` (`Nyquist = 24000 Hz > 22627.4 Hz` upper edge of `20 kHz` band), `AUDIO_FFT_SIZE = 4096` ($\Delta f = 11.71875\text{ Hz}$), `AUDIO_HOP_SAMPLES = 3000` (`16 hops/s`, exact `1.000 s`). `I2S_MCLK_MULTIPLE_256` produces exact `12.288 MHz` MCLK from `PLL_F160M` (`0 ppm` clock divider drift).
      - Adds Band 24 (`16k`, $14254.4 - 17959.4\text{ Hz}$, bins `1217..1532`) and Band 25 (`20k`, $17959.4 - 22627.4\text{ Hz}$, bins `1533..1930`); Band 0 (`63 Hz`) lower edge clamped to $54.0\text{ Hz}$ (bin `5` = $58.59\text{ Hz}$).
   2. **IEC 61672-1 Time-Domain A-Weighting & F/S Detectors:**
-     - 4-biquad DF2T IIR filter (`double` state) in `dsp_octave.cpp` with $\le 0.0012\text{ dB}$ magnitude error across $20\text{ Hz} - 20\text{ kHz}$.
+     - 4-biquad DF2T IIR filter (`float32` hardware FPU state) in `dsp_octave.cpp` with $\le 0.0054\text{ dB}$ magnitude error across $20\text{ Hz} - 20\text{ kHz}$.
      - Fast ($\tau = 0.125\text{ s}$) and Slow ($\tau = 1.0\text{ s}$) exponential integrators computing `laeq`, `la90`, `laf_max`, `las_max`, plus `overload` (`clips > 0`) and `underrange` (`raw bb_leq <= ANECHOIC_BB_LEQ_DBFS + 1.5 dB`) indicators.
   3. **NVS Calibration CLI (`calibration.h/.cpp`):**
      - Persists `active`, `ofs_db`, and `float[26]` per-band trim in NVS namespace `"cal"`.

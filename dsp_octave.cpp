@@ -170,12 +170,13 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                         float *out_emerg_db) {
   (void)raw_leq;  // Daytime passing traffic raises Leq-L90; use L90 persistence instead
 
-  // Compute gain-aware per-band emergence above hardware self-noise floor
+  // Compute gain-aware per-band emergence above hardware self-noise floor (raw dBFS,
+  // unaffected by acoustic per-band trim) and trimmed levels for cross-band spectral shape.
   float l90_eff[OCTAVE_BAND_COUNT];
   float ex[OCTAVE_BAND_COUNT];
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
     l90_eff[b] = raw_l90[b] + Calibration_GetBandOffsetDb(b);
-    ex[b]      = l90_eff[b] - AnechoicOctL90Dbfs(b);
+    ex[b]      = raw_l90[b] - AnechoicOctL90Dbfs(b);
   }
 
   // Core burner hump metrics (3.15k/4k vs 6.3k and avg(10k, 12.5k)); excludes 8k/16k/20k

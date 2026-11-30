@@ -18,27 +18,30 @@ static constexpr uint16_t AUDIO_FFT_SIZE = 4096; // df = 11.71875 Hz @ 48 kHz
 static constexpr uint16_t AUDIO_HOP_SAMPLES =
     3000; // 16 hops/s => exact 1.000 s / 48000 samples (62.5 ms hop)
 
-// I2S TDM DMA buffer geometry: 12 x 384 4-slot frames = 96.0 ms DMA ring @ 48 kHz
+// I2S TDM DMA buffer geometry: 12 x 384 4-slot frames = 96.0 ms DMA ring @ 48
+// kHz
 static constexpr uint32_t AUDIO_DMA_DESC_NUM = 12;
 static constexpr uint32_t AUDIO_DMA_FRAME_NUM = 384;
 static constexpr uint8_t AUDIO_TDM_SLOTS =
     4; // Slot0=MIC1, Slot1=MIC3, Slot2=MIC2, Slot3=MIC4
 
-// ES7210 fixed manual gain (+33 dB => code 11 / GAIN_33DB; REG 0x43..0x46 = 0x1B).
-// +9 dB above initial 24 dB baseline to pull 4-20 kHz L90 out of ADC self-noise
-// while preserving headroom for > -9 dBFS outdoor peaks. AGC/AEC/automute = OFF.
+// ES7210 fixed manual gain (+33 dB => code 11 / GAIN_33DB; REG 0x43..0x46 =
+// 0x1B). +9 dB above initial 24 dB baseline to pull 4-20 kHz L90 out of ADC
+// self-noise while preserving headroom for > -9 dBFS outdoor peaks.
+// AGC/AEC/automute = OFF.
 static constexpr float ES7210_MIC_GAIN_DB = 33.0f;
 static constexpr float MIC_GAIN_DB = ES7210_MIC_GAIN_DB;
-static constexpr float ANECHOIC_REF_MIC_GAIN_DB = 24.0f;
+static constexpr float ANECHOIC_REF_MIC_GAIN_DB = 33.0f;
 static constexpr uint8_t AUDIO_PRIMARY_MIC_CHANNEL = 0; // Left I2S slot = MIC1
 
 // Clipping / Overload threshold: >= 99.5% of 16-bit signed full-scale (32768)
 static constexpr int32_t AUDIO_CLIP_THRESHOLD_PCM = 32600;
 
-// Default acoustic calibration offset (overridden at runtime by NVS calibration)
+// Default acoustic calibration offset (overridden at runtime by NVS
+// calibration)
 static constexpr float DEFAULT_CALIBRATION_OFFSET_DB = 0.0f; // 0.0 = raw dBFS
-static constexpr float DBFS_POWER_EPSILON = 1e-12f;          // -120.0 dBFS floor
-static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f;         // Within 1.5 dB of floor
+static constexpr float DBFS_POWER_EPSILON = 1e-12f;  // -120.0 dBFS floor
+static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f; // Within 1.5 dB of floor
 
 // --- Phase 4: 26-Band IEC 61260 1/3-Octave Spectrum (63 Hz .. 20 kHz) ---
 // 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800,
@@ -46,24 +49,32 @@ static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f;         // Within 1.5 dB of
 static constexpr uint8_t OCTAVE_BAND_COUNT = 26;
 static constexpr uint8_t SECONDS_PER_MINUTE = 60;
 
-// --- 2 kHz - 5 kHz Gas Burner Nuisance Detector (v0.4.1 Empirical Hump Gate) ---
-// Evaluates 1-minute raw L90 in 3.15k/4k against the gain-scaled floor and
+// --- 2 kHz - 5 kHz Gas Burner Nuisance Detector (v0.4.1 Empirical Hump Gate)
+// --- Evaluates 1-minute raw L90 in 3.15k/4k against the gain-scaled floor and
 // compares against 6.3 kHz and avg(10k, 12.5k) to reject 8 kHz crickets,
 // 16-20 kHz ultrasonic insects, broadband water spray, and AC/pump machinery.
-// Uses multi-minute L90 persistence (no Leq-L90 gate that drops daytime traffic).
-static constexpr float BURNER_MIN_EMERG_DB = 5.0f;         // max(ex_3k15, ex_4k) >= 5.0 dB
-static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f;      // ex_4k >= 4.5 dB
-static constexpr float BURNER_MIN_HUMP_HF_DB = 3.0f;       // max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
-static constexpr float BURNER_MIN_HUMP_6K3_DB = 1.5f;      // max(3k15, 4k) - 6k3 >= 1.5 dB
-static constexpr float BURNER_MAX_HF_SPRAY_EX_DB = 4.0f;   // avg(ex_10k, ex_12k5) <= 4.0 dB
-static constexpr uint8_t BURNER_MIN_CONSEC_MINS = 3U;      // Consecutive candidate mins to alert
-static constexpr uint8_t BURNER_GRACE_DIP_MINS = 1U;       // Max 1-min masked dip while core peak >= 5 dB
+// Uses multi-minute L90 persistence (no Leq-L90 gate that drops daytime
+// traffic).
+static constexpr float BURNER_MIN_EMERG_DB =
+    5.0f; // max(ex_3k15, ex_4k) >= 5.0 dB
+static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f; // ex_4k >= 4.5 dB
+static constexpr float BURNER_MIN_HUMP_HF_DB =
+    3.0f; // max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
+static constexpr float BURNER_MIN_HUMP_6K3_DB =
+    1.5f; // max(3k15, 4k) - 6k3 >= 1.5 dB
+static constexpr float BURNER_MAX_HF_SPRAY_EX_DB =
+    4.0f; // avg(ex_10k, ex_12k5) <= 4.0 dB
+static constexpr uint8_t BURNER_MIN_CONSEC_MINS =
+    3U; // Consecutive candidate mins to alert
+static constexpr uint8_t BURNER_GRACE_DIP_MINS =
+    1U; // Max 1-min masked dip while core peak >= 5 dB
 
 // Compile-time Phase 2/4 diagnostics
 #define RUN_DSP_SELF_TEST 1
 #define VERBOSE_1S_SERIAL 1
 
-// --- FreeRTOS Task Isolation (Core 1 = Real-Time Audio/DSP, Core 0 = I/O & Logs) ---
+// --- FreeRTOS Task Isolation (Core 1 = Real-Time Audio/DSP, Core 0 = I/O &
+// Logs) ---
 static constexpr BaseType_t AUDIO_DSP_TASK_CORE = 1;
 static constexpr UBaseType_t AUDIO_DSP_TASK_PRIO = 5;
 static constexpr uint32_t AUDIO_DSP_TASK_STACK = 12288;
@@ -99,7 +110,8 @@ static constexpr uint8_t BAT_ADC_SAMPLES = 16;
 
 // --- Physical KEY Button & Low-Battery SD Protection ---
 static constexpr uint32_t KEY_DEBOUNCE_MS = 50UL;
-static constexpr uint32_t LOW_BAT_MIN_PRESENT_MV = 2500U; // Ignore <2.5V when USB-powered with battery switch OFF
+static constexpr uint32_t LOW_BAT_MIN_PRESENT_MV =
+    2500U; // Ignore <2.5V when USB-powered with battery switch OFF
 static constexpr uint32_t LOW_BAT_CUTOFF_MV = 3350U;
 static constexpr uint8_t LOW_BAT_CONSECUTIVE_MIN = 3U;
 
@@ -107,22 +119,19 @@ static constexpr BaseType_t SYSTEM_IO_TASK_CORE = 0;
 static constexpr UBaseType_t SYSTEM_IO_TASK_PRIO = 2;
 static constexpr uint32_t SYSTEM_IO_TASK_STACK = 12288;
 
-// --- Verified Hardware Self-Noise Floor (Anechoic Chamber Base @ 24.0 dB) ---
-// Stored in raw uncalibrated dBFS at ANECHOIC_REF_MIC_GAIN_DB = 24.0 dB.
-// At runtime, AnechoicGainShiftDb() adds (ES7210_MIC_GAIN_DB - 24.0f) = +9.0 dB
-// for ES7210_MIC_GAIN_DB = 33.0f (e.g. 3.15k=-87.0, 4k=-87.0, 5k=-86.8,
-// 6.3k=-86.6, 10k=-85.7, 12.5k=-84.9 dBFS), matching 2026-11-29 01:00-06:00
-// indoor quiet within 0.1-0.4 dB until re-measured in the anechoic chamber.
-// Bands 0..23 measured on rlcd-noise-01 in anechoic chamber; 24..25 from 48 kHz quiet room.
-static constexpr float ANECHOIC_BB_LEQ_DBFS = -79.4f;
-static constexpr float ANECHOIC_BB_L90_DBFS = -79.6f;
+// --- Verified Hardware Self-Noise Floor (Anechoic Chamber @ 48 kHz / +33.0 dB)
+// --- Directly measured in the anechoic chamber on rlcd-noise-01 (3 consecutive
+// 1-minute cycles at 48 kHz, FFT=4096, hop=3000, ES7210_MIC_GAIN_DB = 33.0 dB;
+// 1s bb_leq std=0.138 dB, LAeq=-74.2 dBFS, LA90=-74.2 dBFS, clips=0).
+// AnechoicGainShiftDb() shifts linearly if ES7210_MIC_GAIN_DB is changed later.
+static constexpr float ANECHOIC_BB_LEQ_DBFS = -70.3f;
+static constexpr float ANECHOIC_BB_L90_DBFS = -70.4f;
 static constexpr float ANECHOIC_OCT_L90_DBFS[OCTAVE_BAND_COUNT] = {
-    -94.2f, -92.3f, -92.8f, -93.7f, -92.3f, -92.8f, -93.2f, -92.8f,
-    -93.6f, -94.2f, -94.2f, -94.5f, -95.0f, -95.2f, -95.5f, -95.9f,
-    -95.8f, -96.0f, -96.0f, -95.8f, -95.6f, -95.2f, -94.7f, -93.9f,
-    -90.5f, -90.7f};
+    -87.0f, -83.6f, -84.1f, -85.0f, -82.6f, -84.1f, -85.2f, -84.0f, -84.8f,
+    -85.6f, -85.2f, -85.8f, -86.4f, -86.6f, -86.8f, -87.1f, -87.3f, -87.3f,
+    -87.4f, -87.3f, -87.0f, -86.8f, -86.3f, -85.5f, -82.9f, -84.3f};
 
-// Scale the 24 dB anechoic self-noise reference linearly to ES7210_MIC_GAIN_DB
+// Scale the +33.0 dB anechoic self-noise reference linearly if gain changes
 inline constexpr float AnechoicGainShiftDb() {
   return ES7210_MIC_GAIN_DB - ANECHOIC_REF_MIC_GAIN_DB;
 }

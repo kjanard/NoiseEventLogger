@@ -8,7 +8,28 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 ---
 
 ## [Unreleased]
-- Planned (`Phase 5`, see [TODO.md](TODO.md)): `SHTC3` (`0x70`) ambient temperature (`temp_c`) & relative humidity (`rh_pct`) logging and IEC 61672 / PTEC lab calibration workflow.
+- Planned (`Phase 5`, see [TODO.md](TODO.md)): `SHTC3` (`0x70`) ambient temperature (`temp_c`) & relative humidity (`rh_pct`) logging, `cal_db` CSV column, and IEC 61672 / PTEC lab calibration workflow.
+
+---
+
+## [0.4.2] - 2026-11-30 (Phase 4 Bug-Fix & Reliability Pass)
+
+### Fixed
+- **Deep-Sleep `AudioDspTask` Race Condition (`NoiseEventLogger.ino`):** `enterLowBatteryDeepSleep()` now detaches the `KEY` interrupt and cleanly signals `AudioDspTask` on Core 1 to exit `i2s_channel_read()` (with a `1500 ms` join timeout + `vTaskSuspend` fallback) before calling `AudioCapture_PowerDown()` (`i2s_channel_disable` / `i2s_del_channel`).
+- **Interrupt-Assisted `KEY` Button Capture (`NoiseEventLogger.ino`):** Added `IRAM_ATTR onKeyBtnFallingIrq()` (`FALLING` edge) with `250 ms` toggle cooldown and shortened `SystemIoTask` idle delay from `50 ms` to `20 ms` so quick button presses during SD writes or RLCD flushes are never missed.
+- **Per-Band Trim Self-Noise Decoupling (`dsp_octave.cpp`, `display_ui.cpp`):** `evaluateHfNuisance()` now computes emergence `ex[b]` from raw uncalibrated `raw_l90[b]` against `AnechoicOctL90Dbfs(b)` so `CAL BAND` acoustic trims cannot falsely inflate emergence over electronic self-noise, while retaining `l90_eff[b]` for cross-band hump shape checks; RLCD floor line now includes `Calibration_GetBandOffsetDb(b)` for visual alignment.
+- **`CAL STATUS` Serial Truncation (`calibration.cpp`):** Increased line buffer from `256` to `384` bytes so all `26` band trim entries print cleanly through `16k` and `20k`.
+- **SD Daily CSV Path Cache & Footer Fit (`storage_log.cpp`, `display_ui.cpp`):** Cached `s_verified_date` alongside `s_verified_p4_path` so legacy-date fallback (`_p4.csv`) no longer re-opens old files or repeats header-mismatch logs every minute; updated fallback band label from `"8k"` to `"4k"`; stripped `/logs/` prefix in RLCD footer so long `_p4.csv` filenames fit inside `400 px`.
+- **Offline Analyzer `dBSPL` Calibration & Gap Handling (`tools/analyze_noise_log.py`):**
+  - Added `--cal-offset` and `--use-device-alert` flags plus automatic `cal_db` column support, falling back cleanly to on-device `hf_alert` and quiet-baseline confounder classification when analyzing calibrated `dBSPL` CSVs lacking `cal_db` (instead of comparing `dBSPL` against `dBFS` self-noise).
+  - Reset `detect_hf_minutes()` consecutive-minute state across timestamp gaps `> 2.5 min` (e.g., power cycles/reboots).
+  - Normalized `hf_band_hz` display labels (`3.15k` $\rightarrow$ `3k15`) and preserved `EPISODE_COLUMNS` headers in `_hf_episodes.csv` even when `0` episodes occur.
+- **Documentation Accuracy (`README.md`, `SPEC.md`, `CHANGELOG.md`):** Updated `README.md` target range (`2 kHz – 5 kHz`) and aligned A-weighting spec notes (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ at `48 kHz`) plus `SPEC.md` §5 Phase 4 runtime note.
+
+### Changed
+- **Empirical `48 kHz / +33.0 dB` 26-Band Anechoic Self-Noise Baseline (`config.h`, `tools/analyze_noise_log.py`, `SPEC.md`, `TODO.md`):**
+  - Replaced the `+9.0 dB` linear extrapolation from 32 kHz / +24 dB with direct 3-minute anechoic chamber measurements at `48 kHz / +33.0 dB` (`bb_leq = -70.3 dBFS`, `bb_l90 = -70.4 dBFS`, `laeq = -74.2 dBFS`, `la90 = -74.2 dBFS`, `clips = 0`, 1s $\sigma = 0.063\text{ dBA}`).
+  - Updated all 26 `ANECHOIC_OCT_L90_DBFS` entries (`ANECHOIC_REF_MIC_GAIN_DB = 33.0f`) and split `tools/analyze_noise_log.py` into `ANECHOIC_FLOOR_DBFS_24_G24` (Phase 3) and `ANECHOIC_FLOOR_DBFS_26_G33` (Phase 4).
 
 ---
 
@@ -35,7 +56,7 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
   - Switched I2S TDM capture to `48,000 Hz` (`I2S_MCLK_MULTIPLE_256`, exact `12.288 MHz` MCLK from `PLL_F160M`) with `4096`-pt Hann FFT (`hop = 3000`, `16 hops/s`, $\Delta f = 11.71875\text{ Hz}$).
   - Extended IEC 61260 bands from 24 to **26 bands**, adding `16 kHz` (bins `1217..1532`) and `20 kHz` (bins `1533..1930`), plus `1k`/`4k`/`16k` boot Parseval self-test (`[SelfTest] ... -> PASS`).
 - **IEC 61672-1 Time-Domain A-Weighting & F/S Detectors:**
-  - 4-biquad DF2T A-weighting filter (`double` accumulator state) and Fast (`125 ms`) / Slow (`1.0 s`) exponential integrators producing `laeq`, `la90`, `laf_max`, `las_max`, `overload`, and `underrange`.
+  - 4-biquad DF2T A-weighting filter (`float32` hardware FPU state, `<= ±0.0054 dB` at `48 kHz`) and Fast (`125 ms`) / Slow (`1.0 s`) exponential integrators producing `laeq`, `la90`, `laf_max`, `las_max`, `overload`, and `underrange`.
 - **Stationary High-Frequency Jet Nuisance Detector (`hf_alert`):**
   - Evaluates `8 kHz – 20 kHz` `1/3`-octave $L_{90}$ in real time against hardware self-noise (`>= 6.0 dB` emergence, `Leq - L90 <= 2.5 dB` stationarity, `>= 4.0 dB` adjacent-band prominence, `>= 3.8 dB` emergence over `3.15 – 6.3 kHz`), suppressing broadband water spray and low-frequency compressor false positives while tracking `hf_events_today`.
 - **Persistent NVS Calibration & Serial `CAL` CLI (`calibration.h/.cpp`):**
