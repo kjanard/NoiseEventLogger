@@ -8,7 +8,30 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 ---
 
 ## [Unreleased]
-- Planned (`Phase 5`, see [TODO.md](TODO.md)): `SHTC3` (`0x70`) ambient temperature (`temp_c`) & relative humidity (`rh_pct`) logging, `cal_db` CSV column, and IEC 61672 / PTEC lab calibration workflow.
+- Planned (`TODO.md`): IEC 61672 / PTEC acoustic & environmental chamber calibration (`L1`/`L2`) and outdoor Acoustic Windscreen + Rain Hood.
+
+---
+
+## [0.5.0] - 2026-11-30 (Phase 5: `SHTC3` Environmental Telemetry & 75-Column Schema)
+
+### Added
+- **Non-Blocking `SHTC3` (`0x70`) Environmental Driver (`env_sensor.h/.cpp`):**
+  - Integrates `SHTC3` onto the shared `TwoWire` + `s_i2cMutex` bus without creating a conflicting ESP-IDF I2C master bus, using polling mode (`0x7866`, no clock stretching), CRC-8 (`0x31`) verification on ID (`0x0887`) and data frames, and mandatory post-read `SLEEP (0xB098)` to minimize PCB self-heating and battery draw.
+  - Advances a 3-state non-blocking FSM every `10 s` on Core 0 and logs 1-minute mean `temp_c` and `rh_pct` (with clean `PowerDown()` before deep sleep).
+- **NVS `CAL TEMP` & Magnus Psychrometric RH Compensation (`calibration.cpp`, `config.h`):**
+  - Added `CAL TEMP <offset_c>` CLI (`-15.0..+15.0 °C`, persisted under NVS `"t_ofs"`), with `DEFAULT_TEMP_OFFSET_C = -4.0f` (matching Waveshare's `SHTC3_PETP_VOL = 4` steady-state trim) and Magnus vapor-pressure compensation so compensated `%RH` tracks true room humidity (`~51–53%` vs `40–41%` raw uncompensated).
+- **`ES8311` Speaker Status Chimes (`speaker_tone.h/.cpp`, `NoiseEventLogger.ino`, `config.h`):**
+  - Added transient startup (`C6 -> E6`) and low-battery shutdown (`E6 -> A5`) sine chimes over `ES8311` (`0x18`), temporarily configuring `I2S_NUM_0` TX while `ES7210` capture is stopped and fully suspending `ES8311` (`PA_CTRL = LOW`) before acoustic logging begins.
+
+### Fixed
+- **`ST7305` RLCD Post-Flash / Warm-Reset Recovery (`display_ui.cpp`):**
+  - Lowered SPI clock from `20 MHz` to Waveshare's specification `10 MHz`, cleanly detached `PIN_RLCD_RST` (`GPIO 41`) from JTAG/hold state at init, and added `SWRESET (0x01)` + reset timing margin so the panel wakes reliably without needing manual power cycling after USB uploads.
+- **Schema-Safe 75-Column MicroSD CSV (`storage_log.cpp`) & JSON `"sys"` (`dsp_octave.cpp`):**
+  - Added `cal_db` (after `unit`) and `temp_c,rh_pct` (after `rssi`) into daily CSVs, rotating cleanly to `/logs/YYYY-MM-DD_p5.csv` when an older Phase 3/4 header exists for the same date, and added `"temp_c"`/`"rh_pct"` to HTTP/Serial JSON `"sys"`.
+- **RLCD Environmental Readout (`display_ui.h/.cpp`):**
+  - Compact top-bar readout `B:XX% H:... XX.XC XX%` (with `!` warning when `rh_pct >= 85%`), falling back gracefully if the sensor fails.
+- **4-Panel Dew-Point Evidence Analyzer (`tools/analyze_noise_log.py`):**
+  - Automatically consumes `cal_db`, `temp_c`, and `rh_pct` in 75-column Phase 5 logs, adding a 4th panel (`Temp °C`, Magnus `Dew Point °C`, `RH %` with `85%` condensation-risk shading) and IEC 61672 environmental range checks (`-10..50 °C`, `25..90 %RH`) in the Markdown report while keeping 3-panel output for legacy Phase 3/4 logs.
 
 ---
 

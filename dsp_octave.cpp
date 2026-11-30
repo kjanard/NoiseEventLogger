@@ -587,7 +587,8 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
   if (s_sec_samples >= AUDIO_SAMPLE_RATE_HZ) {
     const uint32_t now_s = static_cast<uint32_t>(millis() / 1000UL);
     const float inv_frames = (s_sec_fft_frames > 0) ? (1.0f / static_cast<float>(s_sec_fft_frames)) : 1.0f;
-    const float cal_ofs = Calibration_GetOffsetDb();
+    const bool  sec_cal = Calibration_IsCalibrated();
+    const float cal_ofs = sec_cal ? Calibration_GetOffsetDb() : 0.0f;
 
     const float avg_bb_pow  = static_cast<float>(s_sec_bb_power) * inv_frames;
     const float bb_raw_1s   = powerToDb(avg_bb_pow, 0.0f);
@@ -635,7 +636,8 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
     s_min_sec_idx++;
     if (s_min_sec_idx >= SECONDS_PER_MINUTE) {
       if (out_min != nullptr && out_min_ready != nullptr) {
-        const float min_cal_ofs = Calibration_GetOffsetDb();
+        const bool  min_cal     = Calibration_IsCalibrated();
+        const float min_cal_ofs = min_cal ? Calibration_GetOffsetDb() : 0.0f;
         float raw_bb_leq = 0.0f;
         float raw_bb_l90 = 0.0f;
         computeMinuteStats(s_bb_1s_raw, 0.0f, &raw_bb_leq, &raw_bb_l90);
@@ -646,9 +648,11 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
           computeMinuteStats(s_oct_1s_raw[b], 0.0f, &raw_oct_leq[b], &raw_oct_l90[b]);
         }
 
-        out_min->epoch_s    = static_cast<int64_t>(time(nullptr));
-        out_min->uptime_s   = now_s;
-        out_min->bb_leq     = raw_bb_leq + min_cal_ofs;
+        out_min->epoch_s       = static_cast<int64_t>(time(nullptr));
+        out_min->uptime_s      = now_s;
+        out_min->calibrated    = min_cal;
+        out_min->cal_offset_db = min_cal_ofs;
+        out_min->bb_leq        = raw_bb_leq + min_cal_ofs;
         out_min->bb_l90     = raw_bb_l90 + min_cal_ofs;
         out_min->bb_peak    = peakPcmToDb(s_min_peak_pcm, min_cal_ofs);
         computeMinuteStats(s_la_1s_raw, min_cal_ofs, &out_min->laeq, &out_min->la90);
@@ -709,8 +713,8 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
   }
 
   const bool has_ts = (sys_info != nullptr && sys_info->ts_iso != nullptr && sys_info->ts_iso[0] != '\0');
-  const char *unit_lbl = Calibration_GetUnitLabel();
-  const float cal_ofs  = Calibration_GetOffsetDb();
+  const char *unit_lbl = rec.calibrated ? "dBSPL" : "dBFS";
+  const float cal_ofs  = rec.calibrated ? rec.cal_offset_db : 0.0f;
   const float gain_db  = (sys_info != nullptr) ? sys_info->gain_db : ES7210_MIC_GAIN_DB;
   const unsigned mark  = (sys_info != nullptr && sys_info->marker) ? 1U : 0U;
   const char *hf_band  = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
@@ -787,12 +791,24 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
   }
 
   if (sys_info != nullptr) {
-    if (!appendFmt(out_buf, out_buf_size, &pos,
-                   "],\"sys\":{\"vbat_mv\":%lu,\"rssi\":%d,\"sd_ok\":%s}}",
-                   static_cast<unsigned long>(sys_info->vbat_mv),
-                   sys_info->rssi,
-                   sys_info->sd_ok ? "true" : "false")) {
-      return -1;
+    if (sys_info->env_ok && isfinite(sys_info->temp_c) && isfinite(sys_info->rh_pct)) {
+      if (!appendFmt(out_buf, out_buf_size, &pos,
+                     "],\"sys\":{\"vbat_mv\":%lu,\"rssi\":%d,\"sd_ok\":%s,\"temp_c\":%.1f,\"rh_pct\":%.1f}}",
+                     static_cast<unsigned long>(sys_info->vbat_mv),
+                     sys_info->rssi,
+                     sys_info->sd_ok ? "true" : "false",
+                     sys_info->temp_c,
+                     sys_info->rh_pct)) {
+        return -1;
+      }
+    } else {
+      if (!appendFmt(out_buf, out_buf_size, &pos,
+                     "],\"sys\":{\"vbat_mv\":%lu,\"rssi\":%d,\"sd_ok\":%s,\"temp_c\":null,\"rh_pct\":null}}",
+                     static_cast<unsigned long>(sys_info->vbat_mv),
+                     sys_info->rssi,
+                     sys_info->sd_ok ? "true" : "false")) {
+        return -1;
+      }
     }
   } else {
     if (!appendFmt(out_buf, out_buf_size, &pos, "]}")) {

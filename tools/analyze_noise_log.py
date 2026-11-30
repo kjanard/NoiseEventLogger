@@ -125,6 +125,32 @@ def compute_spectral_a_weighted(bands_db: np.ndarray, num_bands: int) -> np.ndar
     return 10.0 * np.log10(np.maximum(np.sum(lin, axis=1), 1e-12))
 
 
+def compute_dew_point_c(temp_c: np.ndarray, rh_pct: np.ndarray) -> np.ndarray:
+    """Compute Magnus dew-point temperature (°C) from ambient Temp (°C) and RH (%)."""
+    valid = np.isfinite(temp_c) & np.isfinite(rh_pct) & (rh_pct >= 0.0) & (temp_c > -200.0)
+    dew = np.full_like(temp_c, np.nan, dtype=float)
+    if valid.any():
+        t_v = temp_c[valid]
+        rh_v = np.clip(rh_pct[valid], 1.0, 100.0)
+        gamma = ((17.62 * t_v) / (243.12 + t_v)) + np.log(rh_v / 100.0)
+        dew[valid] = (243.12 * gamma) / (17.62 - gamma)
+    return dew
+
+
+def extract_valid_env(df: pd.DataFrame) -> Tuple[bool, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract numeric Temp (°C), RH (%), and Dew Point (°C) vectors if present."""
+    if "temp_c" not in df.columns or "rh_pct" not in df.columns:
+        nan_vec = np.full(len(df), np.nan, dtype=float)
+        return False, nan_vec, nan_vec, nan_vec
+    temp_v = pd.to_numeric(df["temp_c"], errors="coerce").to_numpy(dtype=float)
+    rh_v = pd.to_numeric(df["rh_pct"], errors="coerce").to_numpy(dtype=float)
+    valid = np.isfinite(temp_v) & np.isfinite(rh_v) & (rh_v >= 0.0) & (temp_v > -200.0)
+    if not valid.any():
+        return False, temp_v, rh_v, np.full(len(df), np.nan, dtype=float)
+    dew_v = compute_dew_point_c(temp_v, rh_v)
+    return True, temp_v, rh_v, dew_v
+
+
 def detect_hf_minutes(
     l90_mat: np.ndarray,
     leq_mat: np.ndarray,
@@ -388,23 +414,45 @@ def plot_evidence_spectrogram(
     out_png: Path,
     unit_lbl: str,
 ) -> None:
-    """Render 3-panel high-resolution spectrogram + emergence + 2-5 kHz burner hump timeline."""
+    """Render 3-panel (or 4-panel with SHTC3 Temp/RH) spectrogram & burner hump timeline."""
     ts_num = mdates.date2num(df["ts_dt"])
     delta_mat = l90_mat - quiet_vec
     n_bands = l90_mat.shape[1]
+    has_env, temp_v, rh_v, dew_v = extract_valid_env(df)
 
-    fig, axes = plt.subplots(
-        3,
-        1,
-        figsize=(14, 10.5),
-        sharex=True,
-        gridspec_kw={"height_ratios": [1.3, 1.3, 1.05]},
-        constrained_layout=True,
-    )
+    if has_env:
+        fig, axes = plt.subplots(
+            4,
+            1,
+            figsize=(14, 12.2),
+            sharex=True,
+            gridspec_kw={"height_ratios": [1.3, 1.3, 1.05, 0.58]},
+            constrained_layout=True,
+        )
+    else:
+        fig, axes = plt.subplots(
+            3,
+            1,
+            figsize=(14, 10.5),
+            sharex=True,
+            gridspec_kw={"height_ratios": [1.3, 1.3, 1.05]},
+            constrained_layout=True,
+        )
 
     # Color limits adaptive to dBFS vs calibrated dBSPL
     l90_vmin = float(np.percentile(l90_mat, 2))
     l90_vmax = float(np.percentile(l90_mat, 99.5))
+    if l90_vmax <= l90_vmin:
+        l90_vmax = l90_vmin + 1.0
+
+    if len(ts_num) == 1:
+        x_mesh = np.array([ts_num[0] - (0.5 / 1440.0), ts_num[0] + (0.5 / 1440.0)], dtype=float)
+        y_mesh = np.arange(n_bands + 1, dtype=float) - 0.5
+        mesh_shading = "flat"
+    else:
+        x_mesh = ts_num
+        y_mesh = np.arange(n_bands)
+        mesh_shading = "nearest"
 
     date_str = df["ts_dt"].iloc[0].strftime("%Y-%m-%d")
     t_range = f"{df['ts_dt'].iloc[0].strftime('%H:%M')} to {df['ts_dt'].iloc[-1].strftime('%H:%M')}"
@@ -412,10 +460,10 @@ def plot_evidence_spectrogram(
     # Panel 1: 1/3-Octave L90 Spectrogram
     ax0 = axes[0]
     im0 = ax0.pcolormesh(
-        ts_num,
-        np.arange(n_bands),
+        x_mesh,
+        y_mesh,
         l90_mat.T,
-        shading="nearest",
+        shading=mesh_shading,
         cmap="magma",
         vmin=l90_vmin,
         vmax=l90_vmax,
@@ -430,10 +478,10 @@ def plot_evidence_spectrogram(
     # Panel 2: Delta L90 vs Quiet Baseline
     ax1 = axes[1]
     im1 = ax1.pcolormesh(
-        ts_num,
-        np.arange(n_bands),
+        x_mesh,
+        y_mesh,
         delta_mat.T,
-        shading="nearest",
+        shading=mesh_shading,
         cmap="RdBu_r",
         vmin=-6.0,
         vmax=12.0,
@@ -501,8 +549,48 @@ def plot_evidence_spectrogram(
     ax2.set_title("Target 2–5 kHz Burner Hump (3.15k/4k vs 10–12.5k) & Rejected Confounders", fontweight="bold")
     tz_info = df["ts_dt"].dt.tz
     tz_lbl = str(tz_info) if tz_info is not None else "Local"
-    ax2.set_xlabel(f"Local Time ({tz_lbl})")
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=tz_info))
+
+    if has_env:
+        ax3 = axes[3]
+        ax3.plot(df["ts_dt"], temp_v, color="#d95f02", linewidth=1.4, label="Ambient Temp (°C)")
+        ax3.plot(df["ts_dt"], dew_v, color="#7570b3", linestyle="--", linewidth=1.1, label="Dew Point (°C)")
+        ax3.set_ylabel("Temp / Dew (°C)")
+        ax3.grid(True, alpha=0.25)
+
+        ax3_r = ax3.twinx()
+        ax3_r.plot(df["ts_dt"], rh_v, color="#1b9e77", linewidth=1.3, alpha=0.9, label="Relative Humidity (%)")
+        ax3_r.axhline(85.0, color="#1b9e77", linestyle=":", linewidth=1.0, alpha=0.85, label="High RH Warn (85%)")
+        ax3_r.set_ylim(0, 105)
+        ax3_r.set_ylabel("RH (%)", color="#1b9e77")
+
+        high_rh = np.isfinite(rh_v) & (rh_v >= 85.0)
+        if high_rh.any():
+            hi_idx = np.where(high_rh)[0]
+            hi_groups: List[List[int]] = [[int(hi_idx[0])]]
+            for idx in hi_idx[1:]:
+                if idx - hi_groups[-1][-1] == 1:
+                    hi_groups[-1].append(int(idx))
+                else:
+                    hi_groups.append([int(idx)])
+            for k, g in enumerate(hi_groups):
+                ax3.axvspan(
+                    df["ts_dt"].iloc[g[0]],
+                    df["ts_dt"].iloc[g[-1]] + pd.Timedelta(seconds=60),
+                    color="#17becf",
+                    alpha=0.14,
+                    label="Condensation / High-RH Risk (>=85%)" if k == 0 else None,
+                )
+
+        eh1, el1 = ax3.get_legend_handles_labels()
+        eh2, el2 = ax3_r.get_legend_handles_labels()
+        ax3.legend(eh1 + eh2, el1 + el2, loc="upper left", fontsize=7.5, ncol=3)
+        ax3.set_title("Ambient Temperature, Relative Humidity & Dew-Point Margin (SHTC3)", fontweight="bold")
+        ax_bottom = ax3
+    else:
+        ax_bottom = ax2
+
+    ax_bottom.set_xlabel(f"Local Time ({tz_lbl})")
+    ax_bottom.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=tz_info))
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=180)
@@ -544,6 +632,26 @@ def write_markdown_report(
     lines.append(f"- **ช่วงเวลาที่วิเคราะห์ (Analyzed Window):** `{win_t0}` – `{win_t1}` (`{len(df_win)}` นาที)")
     lines.append(f"- **ฐานเสียงเงียบอ้างอิง (Quiet Baseline):** `{quiet_label}` (`LA90 = {quiet_la90:.1f}`)")
     lines.append(f"- **ความสมบูรณ์ของข้อมูล:** Clipping รวม `{total_clips}` ครั้ง, แรงดันแบตเตอรี่ `{max_vbat} → {min_vbat} mV`")
+
+    has_env, temp_v, rh_v, dew_v = extract_valid_env(df_win)
+    if has_env:
+        valid = np.isfinite(temp_v) & np.isfinite(rh_v) & np.isfinite(dew_v)
+        if valid.any():
+            t_v = temp_v[valid]
+            r_v = rh_v[valid]
+            d_v = dew_v[valid]
+            margin_v = t_v - d_v
+            cond_risk_mins = int(((r_v >= 85.0) | (margin_v <= 2.0)).sum())
+            iec_ok = (np.min(t_v) >= -10.0) and (np.max(t_v) <= 50.0) and (np.min(r_v) >= 25.0) and (np.max(r_v) <= 90.0)
+            lines.append(
+                f"- **สภาพแวดล้อม (`SHTC3`):** อุณหภูมิ `{np.min(t_v):.1f} / {np.mean(t_v):.1f} / {np.max(t_v):.1f} °C` (min/mean/max), "
+                f"ความชื้น `{np.min(r_v):.1f} / {np.mean(r_v):.1f} / {np.max(r_v):.1f} %RH`, "
+                f"ระยะห่างจุดน้ำค้างต่ำสุด `min(T - T_dew) = {np.min(margin_v):.1f} °C`"
+            )
+            lines.append(
+                f"- **การเฝ้าระวังความชื้น/IEC 61672:** ช่วงเสี่ยงน้ำค้าง (`RH >= 85%` หรือ `T - T_dew <= 2 °C`): `{cond_risk_mins}` นาที | "
+                f"กรอบอ้างอิง IEC 61672 (`-10..50 °C`, `25..90 %RH`): `{'IN RANGE' if iec_ok else 'OUT OF RANGE'}`"
+            )
     lines.append("")
     lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
@@ -645,8 +753,9 @@ def main() -> int:
     df["ts_dt"] = pd.to_datetime(df["ts"], errors="coerce")
     df = df.dropna(subset=["ts_dt"]).sort_values("ts_dt").reset_index(drop=True)
 
-    # Detect Phase 3 (24-band) vs Phase 4 (26-band) CSV schema automatically
+    # Detect Phase 3 (24-band), Phase 4 (26-band), or Phase 5 (26-band + cal_db + SHTC3) CSV schema
     has_p4_bands = "l90_16k" in df.columns and "l90_20k" in df.columns
+    has_p5_env = "temp_c" in df.columns and "rh_pct" in df.columns
     n_bands = 26 if has_p4_bands else 24
     suffixes = BAND_SUFFIXES_26[:n_bands]
     disp_labels = BAND_DISPLAY_LABELS_26[:n_bands]
@@ -656,7 +765,12 @@ def main() -> int:
     else:
         floor_mat = ANECHOIC_FLOOR_DBFS_24_G24[None, :] + (gain_vec - 24.0)[:, None]
     unit_lbl = str(df["unit"].iloc[0]) if "unit" in df.columns else "dBFS"
-    schema_label = f"Phase 4 (26-band 63 Hz–20 kHz, gain={gain_vec[0]:.1f} dB)" if has_p4_bands else "Phase 3 (24-band 63 Hz–12.5 kHz)"
+    if has_p4_bands and (has_p5_env or "cal_db" in df.columns):
+        schema_label = f"Phase 5 (26-band 63 Hz–20 kHz + cal_db + SHTC3, gain={gain_vec[0]:.1f} dB)"
+    elif has_p4_bands:
+        schema_label = f"Phase 4 (26-band 63 Hz–20 kHz, gain={gain_vec[0]:.1f} dB)"
+    else:
+        schema_label = "Phase 3 (24-band 63 Hz–12.5 kHz)"
 
     if "cal_db" in df.columns:
         cal_vec = pd.to_numeric(df["cal_db"], errors="coerce").fillna(0.0).to_numpy(dtype=float)

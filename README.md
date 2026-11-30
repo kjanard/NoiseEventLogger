@@ -16,7 +16,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
   - Time-domain 4-biquad DF2T **A-weighting** filter (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
 - **Automatic Gas Burner Nuisance Detector (`hf_alert`, `v0.4.1`):** Flags persistent `2 kHz – 5 kHz` (`3.15k`/`4k`) $L_{90}$ spectral hump emissions (`>= 5.0 dB` above gain-scaled floor, `>= 3.0 dB` above `10–12.5 kHz`, `>= 1.5 dB` above `6.3 kHz`, `3`-minute persistence) while rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, water spray, and compressors.
 - **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP, waking once every `24 h` to re-sync.
-- **Manual Marker (`KEY`), Schema-Safe CSV & Low-Battery Deep Sleep:** `KEY` (`GPIO 18`) toggles live ground-truth `marker`; MicroSD writes 72-column daily CSVs (protecting older headers automatically); battery $\le 3350\text{ mV}$ for `3` consecutive minutes safely unmounts SD and enters Deep Sleep.
+- **Low-Battery SD Protection & Environmental Guard:** `SHTC3` (`0x70`) non-blocking ambient temperature/humidity telemetry (`temp_c`, `rh_pct`, NVS `CAL TEMP`), `KEY` (`GPIO 18`) live ground-truth `marker`, schema-safe 75-column daily CSV (`_p5.csv` with `cal_db`), and Deep Sleep protection when battery $\le 3350\text{ mV}$ for `3` consecutive minutes.
 
 ---
 
@@ -29,8 +29,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 | `NTP` / `RTC` / `SYS` | Active clock confidence: synced from SNTP (`NTP`), `PCF85063` RTC (`RTC`), or build-time fallback (`SYS`). |
 | `W:-XXdB` / `W:SLP` / `W:OFF` / `W:...` | Wi-Fi state: connected with RSSI (`W:-73dB`), sleeping between 24h NTP syncs (`W:SLP`), disabled (`W:OFF`), or connecting/backing off (`W:...`). |
 | `SD:OK` / `SD:ERR` | MicroSD mount state. |
-| `BAT:XX%` | 18650 battery estimate mapped from `3000 mV` (`0%`) to `4120 mV` (`100%`). |
-| `HTTP:OFF` / `IDLE` / `OK` / `ERR` | HTTP upload queue status (`OFF` when `INGEST_URL` is empty). |
+| `B:XX% H:... XX.XC XX%` | Battery `%` (`3000..4120 mV`), HTTP queue state (`OFF`/`IDLE`/`OK`/`ERR`), and calibrated `SHTC3` Temp/RH (`!` flagged if `RH >= 85%`; falls back to `BAT:XX% HTTP:...` if sensor absent). |
 
 ### Broadband & Alert Cards
 - **Left Card (`LIVE 1s`):** Shows `1s LAeq (dBA)` when calibrated (`LIVE 1s LAeq (dBA)`) or broadband `dBFS` when uncalibrated (`LIVE 1s LEQ (dBFS)`), plus `LAFmax`/`LZ` (calibrated) or `A-wt`/`Pk` (uncalibrated), `1m` running averages (`1m Avg: Warmup XX/60s` during the first minute), and an inverted **`OVL`** badge if ADC clipping occurs.
@@ -77,18 +76,19 @@ No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrat
 | `CAL <ref_dBSPL>` | Calibrate global offset from the live 1 kHz (`1k` band) level (e.g. `CAL 94.0`). |
 | `CAL OFFSET <dB>` | Set global offset directly (`-20` to `+160` dB). |
 | `CAL BAND <idx\|label> <dB>` | Apply per-band trim by index `0..25` or label (e.g. `CAL BAND 8k -0.8`). |
-| `CAL RESET` | Clear calibration and revert to raw `dBFS` (`offset = 0.0 dB`). |
+| `CAL TEMP <offset_c>` | Set NVS `SHTC3` PCB self-heating offset in °C (`-15.0` to `+15.0`, default `-4.0`). |
+| `CAL RESET` | Clear SPL offsets (`dBFS`, `0.0 dB`) and restore default `SHTC3` temperature offset. |
 
 ---
 
 ## MicroSD CSV & JSON Schemas
 
 - **MicroSD Path:** `/logs/YYYY-MM-DD.csv` (`unsynced.csv` if RTC/NTP has not set year $\ge 2026$).
-  - If an existing same-date CSV uses an older 56/67-column header, Phase 4 automatically protects it by writing to `_p4.csv` (or `_p4v2.csv`).
-- **72 CSV Columns (`1`-minute cadence):**
-  `ts,uptime_s,unit,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k (26),l90_63..l90_20k (26),vbat_mv,rssi`
+  - If an existing same-date CSV uses an older 56/67/72-column header, Phase 5 automatically protects it by writing to `_p5.csv` (or `_p5v2.csv`).
+- **75 CSV Columns (`1`-minute cadence):**
+  `ts,uptime_s,unit,cal_db,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k (26),l90_63..l90_20k (26),vbat_mv,rssi,temp_c,rh_pct`
 - **Serial & HTTP JSON (`HTTP_JSON_SLOT_SIZE = 1536`):**
-  Includes `"device_id"`, `"ts"`, `"uptime_s"`, `"unit"`, `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{leq,l90,peak,laeq,la90,laf_max,las_max,clips,ovl,ur}`, `"hf":{alert,band,prom_db,emerg_db,min_today}`, 26-element `"oct_leq"` / `"oct_l90"`, and `"sys":{vbat_mv,rssi,sd_ok}`. When Wi-Fi is sleeping/off, `"rssi"` reports `-127`.
+  Includes `"device_id"`, `"ts"`, `"uptime_s"`, `"unit"`, `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{leq,l90,peak,laeq,la90,laf_max,las_max,clips,ovl,ur}`, `"hf":{alert,band,prom_db,emerg_db,min_today}`, 26-element `"oct_leq"` / `"oct_l90"`, and `"sys":{vbat_mv,rssi,sd_ok,temp_c,rh_pct}`. When Wi-Fi is sleeping/off, `"rssi"` reports `-127`.
 
 ---
 
@@ -107,11 +107,13 @@ NoiseEventLogger/
 ├── config.h                # 48 kHz DSP constants, 26 bands, HF detector & battery thresholds
 ├── board_pins.h            # Verified Waveshare ESP32-S3-RLCD-4.2 pinout
 ├── secrets.example.h       # Copy to secrets.h with Wi-Fi / HTTP credentials (gitignored)
-├── calibration.h / .cpp    # NVS SPL calibration & non-blocking Serial CAL CLI
+├── calibration.h / .cpp    # NVS SPL & Temp calibration + non-blocking Serial CAL CLI
 ├── audio_capture.h / .cpp  # I2S TDM (48 kHz) + fixed-gain ES7210 driver
 ├── dsp_octave.h / .cpp     # esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
+├── env_sensor.h / .cpp     # Phase 5: SHTC3 (0x70) non-blocking T/RH + Magnus compensation
+├── speaker_tone.h / .cpp   # Phase 5: Transient ES8311 startup & shutdown status chimes
 ├── rtc_time.h / .cpp       # PCF85063 driver + NTP sync (UTC+7 / ICT-7)
-├── storage_log.h / .cpp    # SD_MMC 1-bit 72-column daily CSV logger (schema-safe)
+├── storage_log.h / .cpp    # SD_MMC 1-bit 75-column daily CSV logger (_p5.csv schema guard)
 ├── network_sync.h / .cpp   # Non-blocking Wi-Fi (NTP-only auto WIFI_OFF) & 1536B HTTP queue
 └── display_ui.h / .cpp     # ST7305 400x300 26-band RLCD driver & live spectrum UI
 ```
@@ -150,8 +152,8 @@ python -m venv .venv
 | `--gap-bridge` | `3` | Maximum gap (minutes) bridged inside one continuous HF episode. |
 
 Generated outputs under `reports/<date>/`:
-- `<date>_evidence_spectrogram.png`: 3-panel spectrogram (`L90` waterfall, $\Delta L_{90}$ vs quiet baseline, and `HF` vs `LA90` time series highlighting broadband masking).
-- `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, detected episodes, and rejected non-target clusters (water spray / compressor).
+- `<date>_evidence_spectrogram.png`: 3-panel spectrogram (or 4-panel with `SHTC3` Temp/Dew/RH timeline for Phase 5 logs).
+- `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, detected episodes, environmental dew-point checks, and rejected non-target clusters.
 - `<date>_hf_episodes.csv`: Per-episode timestamps, dominant band, max emergence, prominence, and `delta_la90_dba`.
 
 ---

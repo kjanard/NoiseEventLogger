@@ -29,6 +29,10 @@ typedef struct {
   bool            marker_active;
   uint32_t        hf_events_today;
 
+  bool            env_ok;
+  float           temp_c;
+  float           rh_pct;
+
   bool            has_sec;
   SecondReport_t  sec;
   bool            has_min;

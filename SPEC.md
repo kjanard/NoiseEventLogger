@@ -99,12 +99,14 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
     ├── secrets.example.h            # Template for Wi-Fi SSID/password and HTTP endpoint URL
     ├── secrets.h                    # Actual credentials (MUST be in .gitignore)
     ├── board_pins.h                 # Verified GPIO definitions extracted from ./reference/
-    ├── calibration.h / .cpp         # Phase 4: NVS SPL offsets & non-blocking Serial CAL CLI
+    ├── calibration.h / .cpp         # Phase 4/5: NVS SPL & Temp offsets + non-blocking Serial CAL CLI
     ├── audio_capture.h / .cpp       # Phase 1/4: I2C init, ES7210 fixed-gain driver, 48 kHz I2S TDM RX
     ├── dsp_octave.h / .cpp          # Phase 2/4: esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
+    ├── env_sensor.h / .cpp          # Phase 5: SHTC3 (0x70) non-blocking T/RH FSM + Magnus RH compensation
+    ├── speaker_tone.h / .cpp        # Phase 5: Transient ES8311 startup/shutdown status chimes
     ├── rtc_time.h / .cpp            # Phase 3: PCF85063 driver + NTP synchronization + ISO-8601 helper
-    ├── display_ui.h / .cpp          # Phase 3/4: ST7305 26-band RLCD UI + HF alert + dBA/dBFS modes
-    ├── storage_log.h / .cpp         # Phase 3/4: SD_MMC 1-bit 72-col CSV logger + schema guard
+    ├── display_ui.h / .cpp          # Phase 3/5: ST7305 26-band RLCD UI + HF alert + T/RH header
+    ├── storage_log.h / .cpp         # Phase 3/5: SD_MMC 1-bit 75-col CSV logger (_p5.csv schema guard)
     └── network_sync.h / .cpp        # Phase 3/4: Non-blocking Wi-Fi manager + 1536 B HTTP POST queue
 ```
 
@@ -338,7 +340,16 @@ One compact JSON object per minute (no pretty-printing over network):
      - NTP-only Wi-Fi auto power-off (`WIFI_SM_NTP_SLEEP`, RLCD `W:SLP`): when `WIFI_SSID` is configured and `INGEST_URL` is empty, `network_sync.cpp` shuts down the Wi-Fi radio (`WiFi.mode(WIFI_OFF)`) immediately after `PCF85063` is updated from SNTP (`NTP_WIFI_SYNC_TIMEOUT_MS = 30000 ms` fallback to `WIFI_OFF` backoff), waking every `24 h` (`NTP_RTC_SYNC_INTERVAL_MS`) to re-sync RTC time. Backoff states also power down the radio between retries.
      - Low-battery guard: if `2500 mV <= vbat_mv <= 3350 mV` for `3` consecutive minutes, safely unmounts `SD_MMC`, powers down Wi-Fi & `ES7210`, displays `"LOW BATTERY - SLEEP"` (held via `gpio_deep_sleep_hold_en()`), and enters `esp_deep_sleep_start()` (wakeable via `KEY` or reset).
   7. **Offline Evidence Analyzer (`tools/analyze_noise_log.py`):**
-     - Supports both 24-band Phase 3 and 26-band Phase 4 CSVs (including `gain_db` self-noise scaling and `marker` visualization); outputs `<date>_evidence_spectrogram.png`, `<date>_evidence_report.md`, and `<date>_hf_episodes.csv`.
+     - Supports 24-band Phase 3, 26-band Phase 4, and 75-column Phase 5 CSVs (including `cal_db`, `gain_db` self-noise scaling, `marker`, and `temp_c`/`rh_pct`); outputs `<date>_evidence_spectrogram.png`, `<date>_evidence_report.md`, and `<date>_hf_episodes.csv`.
+
+### Phase 5: Environmental Sensor (`SHTC3`), `75`-Column CSV (`cal_db`) & Dew-Point Analysis (`v0.5.0`)
+- **Files added/updated:** `env_sensor.h/.cpp`, `speaker_tone.h/.cpp`, `config.h`, `calibration.h/.cpp`, `dsp_octave.h/.cpp`, `display_ui.h/.cpp`, `storage_log.h/.cpp`, `NoiseEventLogger.ino`, `tools/analyze_noise_log.py`.
+- **Capabilities:**
+  1. **Non-Blocking `SHTC3` (`0x70`) Driver (`env_sensor.cpp`):** Reuses shared `TwoWire` + `s_i2cMutex` (no duplicate ESP-IDF I2C bus), disables clock stretching (`0x7866`), verifies CRC-8 (`0x31`) on ID (`0x0887` verified) and measurements, and issues `SLEEP (0xB098)` immediately after each 10-second poll to minimize power and PCB heating.
+  2. **PCB Self-Heating Trim & Magnus Compensation (`CAL TEMP`):** Corrects enclosure/PCB heat via NVS key `"t_ofs"` (`DEFAULT_TEMP_OFFSET_C = -4.0f`, matching Waveshare `SHTC3_PETP_VOL = 4`) and applies Magnus vapor-pressure conservation so compensated `%RH` tracks true room humidity (`~51–53%` vs `40–41%` raw uncompensated).
+  3. **`ES8311` Status Chimes (`speaker_tone.cpp`) & `ST7305` Warm-Reset Fix (`display_ui.cpp`):** Plays transient ascending/descending chimes on boot and low-battery sleep while `ES7210` is idle (then cleanly suspends `ES8311` and sets `PA_CTRL = LOW`), and uses Waveshare's `10 MHz` SPI clock + `SWRESET (0x01)` for reliable warm-reset display wakeups.
+  4. **75-Column Schema (`_p5.csv`) & RLCD Header:** Inserts `cal_db` after `unit` and appends `temp_c,rh_pct` after `rssi`, automatically rotating to `/logs/YYYY-MM-DD_p5.csv` if an earlier Phase 3/4 CSV exists for the date; adds `"temp_c"`/`"rh_pct"` to JSON `"sys"` and compact `B:XX% H:... XX.XC XX%` (with `!` warning above `85% RH`) to the RLCD top bar.
+  5. **4-Panel Dew-Point Analyzer:** Adds Panel 4 (`Temp °C`, Magnus `Dew Point °C`, `RH %` with `85%` condensation-risk shading) and IEC 61672 operating envelope summaries (`-10..50 °C`, `25..90 %RH`) whenever `temp_c`/`rh_pct` are present.
 
 ---
 

@@ -4,6 +4,7 @@
 #include "config.h"
 
 #include <SD_MMC.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +13,7 @@ namespace {
 
 constexpr const char *LOG_DIR_PATH = "/logs";
 constexpr const char *CSV_HEADER =
-    "ts,uptime_s,unit,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,"
+    "ts,uptime_s,unit,cal_db,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,"
     "clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,"
     "leq_63,leq_80,leq_100,leq_125,leq_160,leq_200,leq_250,leq_315,"
     "leq_400,leq_500,leq_630,leq_800,leq_1k,leq_1k25,leq_1k6,leq_2k,"
@@ -20,14 +21,14 @@ constexpr const char *CSV_HEADER =
     "l90_63,l90_80,l90_100,l90_125,l90_160,l90_200,l90_250,l90_315,"
     "l90_400,l90_500,l90_630,l90_800,l90_1k,l90_1k25,l90_1k6,l90_2k,"
     "l90_2k5,l90_3k15,l90_4k,l90_5k,l90_6k3,l90_8k,l90_10k,l90_12k5,l90_16k,l90_20k,"
-    "vbat_mv,rssi";
+    "vbat_mv,rssi,temp_c,rh_pct";
 
-constexpr const char *P4_HEADER_PREFIX = "ts,uptime_s,unit,gain_db,marker,";
+constexpr const char *P5_HEADER_PREFIX = "ts,uptime_s,unit,cal_db,gain_db,marker,";
 
 bool     s_sd_ok                = false;
 uint32_t s_last_mount_try       = 0;
 char     s_last_path[48]        = "NONE";
-char     s_verified_p4_path[48] = "";
+char     s_verified_p5_path[48] = "";
 char     s_verified_date[16]    = "";
 uint32_t s_last_file_bytes      = 0;
 
@@ -57,7 +58,7 @@ const char *cardTypeName(uint8_t t) {
 
 bool mountSdMmc() {
   s_last_mount_try = millis();
-  s_verified_p4_path[0] = '\0';
+  s_verified_p5_path[0] = '\0';
   s_verified_date[0] = '\0';
   SD_MMC.end();
   if (!SD_MMC.setPins(PIN_SDMMC_CLK, PIN_SDMMC_CMD, PIN_SDMMC_D0)) {
@@ -102,7 +103,7 @@ bool mountSdMmc() {
   return true;
 }
 
-bool isPhase4HeaderOrEmpty(const char *path) {
+bool isPhase5HeaderOrEmpty(const char *path) {
   File rf = SD_MMC.open(path, FILE_READ);
   if (!rf) {
     return false;
@@ -115,7 +116,7 @@ bool isPhase4HeaderOrEmpty(const char *path) {
   const size_t n = rf.readBytes(hdr, sizeof(hdr) - 1U);
   hdr[n] = '\0';
   rf.close();
-  return (strncmp(hdr, P4_HEADER_PREFIX, strlen(P4_HEADER_PREFIX)) == 0);
+  return (strncmp(hdr, P5_HEADER_PREFIX, strlen(P5_HEADER_PREFIX)) == 0);
 }
 
 }  // namespace
@@ -128,7 +129,7 @@ void StorageLog_Shutdown() {
   if (s_sd_ok) {
     SD_MMC.end();
     s_sd_ok = false;
-    s_verified_p4_path[0] = '\0';
+    s_verified_p5_path[0] = '\0';
     s_verified_date[0] = '\0';
     Serial.println("[SD] Safely unmounted SD_MMC");
   }
@@ -137,10 +138,14 @@ void StorageLog_Shutdown() {
 bool StorageLog_AppendMinute(const MinuteReport_t &rec,
                              const char *ts_iso,
                              const char *date_ymd,
+                             float cal_db,
                              float gain_db,
                              bool marker,
                              uint32_t vbat_mv,
-                             int rssi) {
+                             int rssi,
+                             bool env_ok,
+                             float temp_c,
+                             float rh_pct) {
   if (!s_sd_ok) {
     const uint32_t now_ms = millis();
     if ((now_ms - s_last_mount_try) < SD_REMOUNT_RETRY_MS || !mountSdMmc()) {
@@ -150,8 +155,8 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
 
   char path[48] = {};
   const char *safe_date = (date_ymd != nullptr && date_ymd[0] != '\0') ? date_ymd : "unsynced";
-  if (strcmp(safe_date, s_verified_date) == 0 && s_verified_p4_path[0] != '\0') {
-    snprintf(path, sizeof(path), "%s", s_verified_p4_path);
+  if (strcmp(safe_date, s_verified_date) == 0 && s_verified_p5_path[0] != '\0') {
+    snprintf(path, sizeof(path), "%s", s_verified_p5_path);
   } else {
     snprintf(path, sizeof(path), "%s/%s.csv", LOG_DIR_PATH, safe_date);
 
@@ -159,13 +164,13 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
       SD_MMC.mkdir(LOG_DIR_PATH);
     }
 
-    // Protect legacy 56/67-column CSV files from mixed-schema appends on the same date
-    if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
-      snprintf(path, sizeof(path), "%s/%s_p4.csv", LOG_DIR_PATH, safe_date);
-      if (strcmp(path, s_verified_p4_path) != 0 && SD_MMC.exists(path) && !isPhase4HeaderOrEmpty(path)) {
-        snprintf(path, sizeof(path), "%s/%s_p4v2.csv", LOG_DIR_PATH, safe_date);
+    // Protect legacy 56/67/72-column CSV files from mixed-schema appends on the same date
+    if (strcmp(path, s_verified_p5_path) != 0 && SD_MMC.exists(path) && !isPhase5HeaderOrEmpty(path)) {
+      snprintf(path, sizeof(path), "%s/%s_p5.csv", LOG_DIR_PATH, safe_date);
+      if (strcmp(path, s_verified_p5_path) != 0 && SD_MMC.exists(path) && !isPhase5HeaderOrEmpty(path)) {
+        snprintf(path, sizeof(path), "%s/%s_p5v2.csv", LOG_DIR_PATH, safe_date);
       }
-      Serial.printf("[SD] Previous CSV header mismatch -> writing schema to %s\n", path);
+      Serial.printf("[SD] Previous CSV header mismatch -> writing Phase 5 schema to %s\n", path);
     }
   }
 
@@ -192,14 +197,16 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
 
   char row[1280];
   size_t pos = 0;
+  (void)cal_db;
   const char *safe_ts = (ts_iso != nullptr && ts_iso[0] != '\0') ? ts_iso : "null";
   const char *hf_band = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
 
   bool ok = appendFmt(row, sizeof(row), &pos,
-                      "%s,%lu,%s,%.1f,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%s,%.1f",
+                      "%s,%lu,%s,%.2f,%.1f,%u,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%lu,%u,%u,%u,%s,%.1f",
                       safe_ts,
                       static_cast<unsigned long>(rec.uptime_s),
-                      Calibration_GetUnitLabel(),
+                      rec.calibrated ? "dBSPL" : "dBFS",
+                      rec.calibrated ? rec.cal_offset_db : 0.0f,
                       gain_db,
                       marker ? 1U : 0U,
                       rec.bb_leq,
@@ -223,9 +230,17 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
     ok = appendFmt(row, sizeof(row), &pos, ",%.1f", rec.oct_l90[b]);
   }
   if (ok) {
-    ok = appendFmt(row, sizeof(row), &pos, ",%lu,%d",
-                   static_cast<unsigned long>(vbat_mv),
-                   rssi);
+    if (env_ok && isfinite(temp_c) && isfinite(rh_pct)) {
+      ok = appendFmt(row, sizeof(row), &pos, ",%lu,%d,%.1f,%.1f",
+                     static_cast<unsigned long>(vbat_mv),
+                     rssi,
+                     temp_c,
+                     rh_pct);
+    } else {
+      ok = appendFmt(row, sizeof(row), &pos, ",%lu,%d,,",
+                     static_cast<unsigned long>(vbat_mv),
+                     rssi);
+    }
   }
 
   if (!ok || f.println(row) == 0) {
@@ -239,7 +254,7 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
   const uint32_t new_size = static_cast<uint32_t>(f.size());
   f.close();
 
-  snprintf(s_verified_p4_path, sizeof(s_verified_p4_path), "%s", path);
+  snprintf(s_verified_p5_path, sizeof(s_verified_p5_path), "%s", path);
   snprintf(s_verified_date, sizeof(s_verified_date), "%s", safe_date);
   snprintf(s_last_path, sizeof(s_last_path), "%s", path);
   s_last_file_bytes = new_size;

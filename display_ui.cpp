@@ -132,9 +132,9 @@ void rlcdReset() {
   gpio_set_level(static_cast<gpio_num_t>(PIN_RLCD_RST), 1);
   delay(50);
   gpio_set_level(static_cast<gpio_num_t>(PIN_RLCD_RST), 0);
-  delay(30);
+  delay(50);
   gpio_set_level(static_cast<gpio_num_t>(PIN_RLCD_RST), 1);
-  delay(120);
+  delay(150);
 }
 
 // Exact Waveshare 400x300 landscape pixel bit mapping from reference display_bsp.cpp
@@ -306,7 +306,7 @@ bool DisplayUi_Init() {
   esp_lcd_panel_io_spi_config_t io_config = {};
   io_config.dc_gpio_num       = PIN_RLCD_DC;
   io_config.cs_gpio_num       = PIN_RLCD_CS;
-  io_config.pclk_hz           = 20 * 1000 * 1000;
+  io_config.pclk_hz           = 10 * 1000 * 1000;  // Matches Waveshare official 10 MHz SPI clock
   io_config.lcd_cmd_bits      = 8;
   io_config.lcd_param_bits    = 8;
   io_config.spi_mode          = 0;
@@ -318,6 +318,8 @@ bool DisplayUi_Init() {
     return false;
   }
 
+  gpio_hold_dis(static_cast<gpio_num_t>(PIN_RLCD_RST));
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_RLCD_RST));
   gpio_config_t rst_cfg = {};
   rst_cfg.intr_type    = GPIO_INTR_DISABLE;
   rst_cfg.mode         = GPIO_MODE_OUTPUT;
@@ -325,6 +327,7 @@ bool DisplayUi_Init() {
   rst_cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
   rst_cfg.pull_up_en   = GPIO_PULLUP_ENABLE;
   gpio_config(&rst_cfg);
+  gpio_set_level(static_cast<gpio_num_t>(PIN_RLCD_RST), 1);
 
   gpio_config_t te_cfg = {};
   te_cfg.intr_type     = GPIO_INTR_DISABLE;
@@ -345,6 +348,8 @@ bool DisplayUi_Init() {
 
   // Exact ST7305 init sequence from Waveshare reference/examples/arduino/examples/09_LVGL_V9_Test/display_bsp.cpp
   rlcdReset();
+  rlcdCmd(0x01);  // ST7305 SWRESET for reliable recovery across USB warm resets
+  delay(120);
 
   rlcdCmd(0xD6); rlcdData(0x17); rlcdData(0x02);
   rlcdCmd(0xD1); rlcdData(0x01);
@@ -386,6 +391,7 @@ bool DisplayUi_Init() {
   rlcdCmd(0xD0); rlcdData(0xFF);
   rlcdCmd(0x38);
   rlcdCmd(0x29);  // Display On
+  delay(20);
 
   clearBuffer(COLOR_WHITE);
   flushFrame();
@@ -426,10 +432,20 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
   }
   drawText(238, 3, top_r1, COLOR_WHITE, 1);
 
-  char top_r2[32];
-  snprintf(top_r2, sizeof(top_r2), "BAT:%u%%  HTTP:%s",
-           static_cast<unsigned>(batteryPercentFromMv(state.vbat_mv)),
-           httpStateLabel(state.http_state));
+  char top_r2[36];
+  if (state.env_ok && isfinite(state.temp_c) && isfinite(state.rh_pct)) {
+    const char *rh_warn = (state.rh_pct >= ENV_HIGH_RH_WARN_PCT) ? "!" : "";
+    snprintf(top_r2, sizeof(top_r2), "B:%u%% H:%s %.1fC %.0f%%%s",
+             static_cast<unsigned>(batteryPercentFromMv(state.vbat_mv)),
+             httpStateLabel(state.http_state),
+             state.temp_c,
+             state.rh_pct,
+             rh_warn);
+  } else {
+    snprintf(top_r2, sizeof(top_r2), "BAT:%u%%  HTTP:%s",
+             static_cast<unsigned>(batteryPercentFromMv(state.vbat_mv)),
+             httpStateLabel(state.http_state));
+  }
   drawText(238, 13, top_r2, COLOR_WHITE, 1);
 
   // --- 2. Center Broadband Readout Cards (y = 28..111) ---

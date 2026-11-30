@@ -1,4 +1,5 @@
 #include "calibration.h"
+#include "env_sensor.h"
 
 #include <Preferences.h>
 #include <atomic>
@@ -15,10 +16,12 @@ constexpr const char *CAL_NVS_NS       = "cal";
 constexpr const char *KEY_ACTIVE       = "active";
 constexpr const char *KEY_OFFSET_DB    = "ofs_db";
 constexpr const char *KEY_BAND_OFS     = "b_ofs";
+constexpr const char *KEY_TEMP_OFS     = "t_ofs";
 constexpr uint8_t     BAND_IDX_1K      = 12;
 
 std::atomic<bool>  s_calibrated{false};
 std::atomic<float> s_offset_db{DEFAULT_CALIBRATION_OFFSET_DB};
+std::atomic<float> s_temp_offset_c{DEFAULT_TEMP_OFFSET_C};
 std::atomic<float> s_band_offset_db[OCTAVE_BAND_COUNT];
 
 char   s_cmd_buf[96] = {};
@@ -36,11 +39,13 @@ bool saveToNvs() {
     band_copy[b] = s_band_offset_db[b].load(std::memory_order_relaxed);
   }
 
-  const bool  active = s_calibrated.load(std::memory_order_relaxed);
-  const float ofs    = s_offset_db.load(std::memory_order_relaxed);
+  const bool  active   = s_calibrated.load(std::memory_order_relaxed);
+  const float ofs      = s_offset_db.load(std::memory_order_relaxed);
+  const float temp_ofs = s_temp_offset_c.load(std::memory_order_relaxed);
 
   prefs.putBool(KEY_ACTIVE, active);
   prefs.putFloat(KEY_OFFSET_DB, ofs);
+  prefs.putFloat(KEY_TEMP_OFS, temp_ofs);
   const size_t written = prefs.putBytes(KEY_BAND_OFS, band_copy, sizeof(band_copy));
   prefs.end();
 
@@ -57,16 +62,19 @@ void printHelp() {
   Serial.println("  CAL <ref_dBSPL>             - Calibrate using 1 kHz tone (e.g. CAL 94.0)");
   Serial.println("  CAL OFFSET <dB>             - Set global offset directly (-20..+160)");
   Serial.println("  CAL BAND <idx|label> <dB>   - Set per-band trim (e.g. CAL BAND 8k -0.8)");
-  Serial.println("  CAL RESET                   - Revert to raw uncalibrated dBFS (0.0 dB)");
+  Serial.println("  CAL TEMP <offset_c>         - Set SHTC3 temp offset C (-15..+15)");
+  Serial.println("  CAL RESET                   - Revert SPL to dBFS (0.0 dB) & default temp_ofs");
 }
 
 void printStatus(const SecondReport_t *latest_sec, bool has_sec) {
-  const bool  cal = s_calibrated.load(std::memory_order_relaxed);
-  const float ofs = s_offset_db.load(std::memory_order_relaxed);
-  Serial.printf("[CAL] calibrated=%s | unit=%s | global_offset=%+.2f dB\n",
+  const bool  cal      = s_calibrated.load(std::memory_order_relaxed);
+  const float ofs      = s_offset_db.load(std::memory_order_relaxed);
+  const float temp_ofs = s_temp_offset_c.load(std::memory_order_relaxed);
+  Serial.printf("[CAL] calibrated=%s | unit=%s | global_offset=%+.2f dB | temp_ofs=%+.2f C\n",
                 cal ? "YES" : "NO",
                 cal ? "dBSPL" : "dBFS",
-                ofs);
+                ofs,
+                temp_ofs);
 
   char line[384];
   int pos = snprintf(line, sizeof(line), "[CAL] band_ofs:");
@@ -86,6 +94,16 @@ void printStatus(const SecondReport_t *latest_sec, bool has_sec) {
                   cal ? "dBSPL" : "dBFS",
                   raw_1k,
                   static_cast<unsigned long>(latest_sec->clips_1s));
+  }
+
+  EnvReading_t env = {};
+  if (EnvSensor_GetLatest(&env)) {
+    Serial.printf("[CAL] env: Temp=%.2f C RH=%.1f%% (raw=%.2f C / %.1f%%, temp_ofs=%+.2f C)\n",
+                  env.temp_c,
+                  env.rh_pct,
+                  env.raw_temp_c,
+                  env.raw_rh_pct,
+                  temp_ofs);
   }
 }
 
@@ -155,11 +173,13 @@ void handleCommand(char *line, const SecondReport_t *latest_sec, bool has_sec) {
   if (strcasecmp(tok1, "RESET") == 0) {
     s_calibrated.store(false, std::memory_order_relaxed);
     s_offset_db.store(DEFAULT_CALIBRATION_OFFSET_DB, std::memory_order_relaxed);
+    s_temp_offset_c.store(DEFAULT_TEMP_OFFSET_C, std::memory_order_relaxed);
     for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
       s_band_offset_db[b].store(0.0f, std::memory_order_relaxed);
     }
     saveToNvs();
-    Serial.println("[CAL] Reset complete -> unit=dBFS, global_offset=0.00 dB, band_ofs=0.0");
+    Serial.printf("[CAL] Reset complete -> unit=dBFS, global_offset=0.00 dB, band_ofs=0.0, temp_ofs=%+.2f C\n",
+                  DEFAULT_TEMP_OFFSET_C);
     return;
   }
 
@@ -170,11 +190,15 @@ void handleCommand(char *line, const SecondReport_t *latest_sec, bool has_sec) {
       Serial.println("[CAL] ERROR: Usage 'CAL OFFSET <dB>' (valid range -20.0..+160.0)");
       return;
     }
+    const bool cal_active = (fabsf(val) >= 0.05f);
+    if (!cal_active) {
+      val = 0.0f;
+    }
     s_offset_db.store(val, std::memory_order_relaxed);
-    s_calibrated.store(fabsf(val) >= 0.05f, std::memory_order_relaxed);
+    s_calibrated.store(cal_active, std::memory_order_relaxed);
     saveToNvs();
     Serial.printf("[CAL] Global offset set to %+.2f dB (unit=%s)\n",
-                  val, s_calibrated.load(std::memory_order_relaxed) ? "dBSPL" : "dBFS");
+                  val, cal_active ? "dBSPL" : "dBFS");
     return;
   }
 
@@ -190,6 +214,25 @@ void handleCommand(char *line, const SecondReport_t *latest_sec, bool has_sec) {
     s_band_offset_db[b].store(val, std::memory_order_relaxed);
     saveToNvs();
     Serial.printf("[CAL] Band %d (%s Hz) trim set to %+.2f dB\n", b, OCTAVE_BAND_LABELS[b], val);
+    return;
+  }
+
+  if (strcasecmp(tok1, "TEMP") == 0) {
+    char *tok2 = strtok_r(nullptr, " \t", &saveptr);
+    float val = 0.0f;
+    if (!parseFloatStrict(tok2, &val) || val < -15.0f || val > 15.0f) {
+      Serial.println("[CAL] ERROR: Usage 'CAL TEMP <offset_c>' (valid -15.0..+15.0 C)");
+      return;
+    }
+    s_temp_offset_c.store(val, std::memory_order_relaxed);
+    saveToNvs();
+    EnvReading_t env = {};
+    if (EnvSensor_GetLatest(&env)) {
+      Serial.printf("[CAL] Temp offset set to %+.2f C -> Temp=%.2f C RH=%.1f%% (raw=%.2f C / %.1f%%)\n",
+                    val, env.temp_c, env.rh_pct, env.raw_temp_c, env.raw_rh_pct);
+    } else {
+      Serial.printf("[CAL] Temp offset set to %+.2f C\n", val);
+    }
     return;
   }
 
@@ -239,18 +282,24 @@ bool Calibration_Init() {
     s_band_offset_db[b].store(0.0f, std::memory_order_relaxed);
   }
   s_offset_db.store(DEFAULT_CALIBRATION_OFFSET_DB, std::memory_order_relaxed);
+  s_temp_offset_c.store(DEFAULT_TEMP_OFFSET_C, std::memory_order_relaxed);
   s_calibrated.store(false, std::memory_order_relaxed);
 
   Preferences prefs;
   if (!prefs.begin(CAL_NVS_NS, true)) {
-    Serial.println("[CAL] No stored NVS calibration (using raw dBFS, offset=0.00 dB)");
+    Serial.printf("[CAL] No stored NVS calibration (using raw dBFS, offset=0.00 dB, temp_ofs=%+.2f C)\n",
+                  DEFAULT_TEMP_OFFSET_C);
     return false;
   }
 
-  const bool  active = prefs.getBool(KEY_ACTIVE, false);
-  float       ofs    = prefs.getFloat(KEY_OFFSET_DB, DEFAULT_CALIBRATION_OFFSET_DB);
-  if (!isfinite(ofs) || ofs < -20.0f || ofs > 160.0f) {
-    ofs = DEFAULT_CALIBRATION_OFFSET_DB;
+  const bool  active   = prefs.getBool(KEY_ACTIVE, false);
+  float       ofs      = prefs.getFloat(KEY_OFFSET_DB, DEFAULT_CALIBRATION_OFFSET_DB);
+  float       temp_ofs = prefs.getFloat(KEY_TEMP_OFS, DEFAULT_TEMP_OFFSET_C);
+  if (!active || !isfinite(ofs) || ofs < -20.0f || ofs > 160.0f) {
+    ofs = 0.0f;
+  }
+  if (!isfinite(temp_ofs) || temp_ofs < -15.0f || temp_ofs > 15.0f) {
+    temp_ofs = DEFAULT_TEMP_OFFSET_C;
   }
 
   float band_copy[OCTAVE_BAND_COUNT] = {};
@@ -259,6 +308,7 @@ bool Calibration_Init() {
 
   s_calibrated.store(active, std::memory_order_relaxed);
   s_offset_db.store(ofs, std::memory_order_relaxed);
+  s_temp_offset_c.store(temp_ofs, std::memory_order_relaxed);
   if (got == sizeof(band_copy)) {
     for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
       if (isfinite(band_copy[b]) && band_copy[b] >= -20.0f && band_copy[b] <= 20.0f) {
@@ -267,10 +317,11 @@ bool Calibration_Init() {
     }
   }
 
-  Serial.printf("[CAL] NVS loaded: calibrated=%s | unit=%s | offset=%+.2f dB\n",
+  Serial.printf("[CAL] NVS loaded: calibrated=%s | unit=%s | offset=%+.2f dB | temp_ofs=%+.2f C\n",
                 active ? "YES" : "NO",
                 active ? "dBSPL" : "dBFS",
-                ofs);
+                ofs,
+                temp_ofs);
   return true;
 }
 
@@ -283,6 +334,10 @@ float Calibration_GetBandOffsetDb(uint8_t band_idx) {
     return 0.0f;
   }
   return s_band_offset_db[band_idx].load(std::memory_order_relaxed);
+}
+
+float Calibration_GetTempOffsetC() {
+  return s_temp_offset_c.load(std::memory_order_relaxed);
 }
 
 bool Calibration_IsCalibrated() {

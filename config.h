@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 // ============================================================================
-// Noise Event Logger — Phase 4 Firmware Configuration (SPEC.md)
+// Noise Event Logger — Phase 5 Firmware Configuration (SPEC.md)
 // ============================================================================
 
 static constexpr const char *DEVICE_ID = "rlcd-noise-01";
@@ -107,6 +107,15 @@ static constexpr uint32_t WIFI_BACKOFF_MAX_MS = 300000UL;
 static constexpr uint32_t RLCD_REFRESH_INTERVAL_MS = 1000UL;
 static constexpr uint32_t SD_REMOUNT_RETRY_MS = 60000UL;
 static constexpr uint8_t BAT_ADC_SAMPLES = 16;
+
+// --- Phase 5: SHTC3 Ambient Temperature & Humidity Sensor (0x70) ---
+static constexpr uint32_t ENV_POLL_INTERVAL_MS = 10000UL; // Non-blocking 10s poll (6x/min)
+static constexpr float DEFAULT_TEMP_OFFSET_C = -4.0f;     // Matches Waveshare SHTC3_PETP_VOL = 4 (-4.0C steady-state trim)
+static constexpr float ENV_HIGH_RH_WARN_PCT = 85.0f;      // Dew / high-humidity warning threshold
+
+// --- Phase 5: ES8311 Speaker Status Chimes (Startup & Deep-Sleep Shutdown) ---
+static constexpr bool    ENABLE_SPEAKER_CHIMES  = true;
+static constexpr uint8_t SPEAKER_CHIME_VOL_REG  = 0xB0; // ES8311 REG32 (-7.5 dB, clean chime level)
 
 // --- Physical KEY Button & Low-Battery SD Protection ---
 static constexpr uint32_t KEY_DEBOUNCE_MS = 50UL;

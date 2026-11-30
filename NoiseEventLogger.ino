@@ -17,7 +17,9 @@
 #include "audio_capture.h"
 #include "calibration.h"
 #include "dsp_octave.h"
+#include "env_sensor.h"
 #include "rtc_time.h"
+#include "speaker_tone.h"
 #include "storage_log.h"
 #include "network_sync.h"
 #include "display_ui.h"
@@ -86,7 +88,7 @@ const char *lookupKnownI2cDevice(uint8_t addr) {
 void printBootSystemInfo() {
   Serial.println();
   Serial.println("==================================================================");
-  Serial.printf("NoiseEventLogger (%s) -- Phase 4: 48kHz 26-Band + IEC 61672 L1 + HF Det\n", DEVICE_ID);
+  Serial.printf("NoiseEventLogger (%s) -- Phase 5: 48kHz 26-Band + IEC 61672 L1 + SHTC3 Env\n", DEVICE_ID);
   Serial.println("Board: Waveshare ESP32-S3-RLCD-4.2");
   Serial.println("==================================================================");
   Serial.printf("[Sys] Chip: %s Rev %u | Cores: %u @ %lu MHz\n",
@@ -114,6 +116,7 @@ void printBootSystemInfo() {
 bool scanI2cDevices(bool *out_es7210, bool *out_rtc) {
   bool found_es7210 = false;
   bool found_rtc = false;
+  bool found_shtc3 = false;
   uint8_t count = 0;
 
   if (s_i2cMutex != nullptr) {
@@ -129,6 +132,8 @@ bool scanI2cDevices(bool *out_es7210, bool *out_rtc) {
         found_es7210 = true;
       } else if (addr == I2C_ADDR_PCF85063) {
         found_rtc = true;
+      } else if (addr == I2C_ADDR_SHTC3) {
+        found_shtc3 = true;
       }
     }
   }
@@ -136,10 +141,11 @@ bool scanI2cDevices(bool *out_es7210, bool *out_rtc) {
     xSemaphoreGive(s_i2cMutex);
   }
 
-  Serial.printf("[I2C] Scan complete: %u device(s) | ES7210(0x%02X): %s | PCF85063(0x%02X): %s\n",
+  Serial.printf("[I2C] Scan complete: %u device(s) | ES7210(0x%02X): %s | PCF85063(0x%02X): %s | SHTC3(0x%02X): %s\n",
                 count,
                 I2C_ADDR_ES7210, found_es7210 ? "OK" : "MISSING",
-                I2C_ADDR_PCF85063, found_rtc ? "OK" : "MISSING");
+                I2C_ADDR_PCF85063, found_rtc ? "OK" : "MISSING",
+                I2C_ADDR_SHTC3, found_shtc3 ? "OK" : "MISSING");
 
   if (out_es7210 != nullptr) *out_es7210 = found_es7210;
   if (out_rtc != nullptr) *out_rtc = found_rtc;
@@ -218,6 +224,17 @@ void refreshUiSnapshotAndDraw(uint32_t vbat_mv) {
   s_uiState.hf_events_today = s_hfEventsToday;
   s_uiState.uptime_s        = static_cast<uint32_t>(millis() / 1000UL);
 
+  EnvReading_t env = {};
+  if (EnvSensor_GetLatest(&env)) {
+    s_uiState.env_ok = true;
+    s_uiState.temp_c = env.temp_c;
+    s_uiState.rh_pct = env.rh_pct;
+  } else {
+    s_uiState.env_ok = false;
+    s_uiState.temp_c = 0.0f;
+    s_uiState.rh_pct = 0.0f;
+  }
+
   DisplayUi_Render(s_uiState);
 }
 
@@ -287,7 +304,9 @@ void enterLowBatteryDeepSleep(uint32_t vbat_mv) {
 
   StorageLog_Shutdown();
   WiFi.mode(WIFI_OFF);
+  EnvSensor_PowerDown(s_i2cMutex);
   AudioCapture_PowerDown(s_i2cMutex);
+  SpeakerTone_PlayShutdown(Wire, s_i2cMutex);
 
   if (!RtcTime_FormatDisplayHms(RtcTime_NowEpoch(), s_uiTimeHm, sizeof(s_uiTimeHm))) {
     snprintf(s_uiTimeHm, sizeof(s_uiTimeHm), "1970-01-01 00:00:00");
@@ -364,6 +383,7 @@ void SystemIoTask(void *arg) {
 
   for (;;) {
     Calibration_PollSerial(&s_uiState.sec, s_uiState.has_sec);
+    EnvSensor_Poll();
     NetworkSync_Poll();
     RtcTime_Poll();
 
@@ -431,11 +451,26 @@ void SystemIoTask(void *arg) {
 
       const uint32_t vbat_mv = readBatteryMilliVolts();
       const int rssi = NetworkSync_GetRssi();
+      const float cal_db = min_report.calibrated ? min_report.cal_offset_db : 0.0f;
       const float gain_db = AudioCapture_GetConfiguredGainDb();
       const bool min_marker = s_markerActive || s_markerLatchedThisMin;
       s_markerLatchedThisMin = s_markerActive;
 
-      const bool sd_ok = StorageLog_AppendMinute(min_report, ts_iso, date_ymd, gain_db, min_marker, vbat_mv, rssi);
+      float min_temp_c = NAN;
+      float min_rh_pct = NAN;
+      const bool env_ok = EnvSensor_ConsumeMinuteMean(&min_temp_c, &min_rh_pct);
+
+      const bool sd_ok = StorageLog_AppendMinute(min_report,
+                                                 ts_iso,
+                                                 date_ymd,
+                                                 cal_db,
+                                                 gain_db,
+                                                 min_marker,
+                                                 vbat_mv,
+                                                 rssi,
+                                                 env_ok,
+                                                 min_temp_c,
+                                                 min_rh_pct);
 
       MinuteSysInfo_t sys_info = {};
       sys_info.ts_iso          = ts_iso;
@@ -444,6 +479,9 @@ void SystemIoTask(void *arg) {
       sys_info.vbat_mv         = vbat_mv;
       sys_info.rssi            = rssi;
       sys_info.sd_ok           = sd_ok;
+      sys_info.env_ok          = env_ok;
+      sys_info.temp_c          = min_temp_c;
+      sys_info.rh_pct          = min_rh_pct;
       sys_info.hf_events_today = s_hfEventsToday;
 
       if (DspOctave_FormatMinuteJson(min_report, &sys_info, json_buf, sizeof(json_buf)) > 0) {
@@ -498,6 +536,7 @@ void setup() {
 
   // Release RLCD RST hold if waking from deep sleep & configure KEY button (GPIO 18)
   gpio_hold_dis(static_cast<gpio_num_t>(PIN_RLCD_RST));
+  gpio_deep_sleep_hold_dis();
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
   delay(5);
   s_keyIrqPending = false;
@@ -525,8 +564,9 @@ void setup() {
   Calibration_Init();
   Serial.println("[CAL] Type 'CAL HELP' on Serial to calibrate with a 94 dB / 1 kHz source.");
 
-  // Core 0 peripherals: RTC, SD_MMC 1-bit, ST7305 RLCD
+  // Core 0 peripherals: RTC, SHTC3 Env Sensor, SD_MMC 1-bit, ST7305 RLCD
   RtcTime_Init(Wire, s_i2cMutex, __DATE__, __TIME__);
+  EnvSensor_Init(Wire, s_i2cMutex);
   StorageLog_Init();
   DisplayUi_Init();
   refreshUiSnapshotAndDraw(readBatteryMilliVolts());
@@ -564,6 +604,12 @@ void setup() {
     }
   }
 #endif
+
+  // Play startup chime before AudioCapture_Init claims I2S_NUM_0 for ES7210 RX
+  if (SpeakerTone_PlayStartup(Wire, s_i2cMutex)) {
+    Serial.println("[Speaker] Startup chime played (ES8311 powered down, PA=LOW)");
+    delay(80);
+  }
 
   // Phase 4 Audio capture initialization (I2S TDM @ 48 kHz + ES7210)
   if (!AudioCapture_Init(Wire, MIC_GAIN_DB)) {

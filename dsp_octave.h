@@ -45,6 +45,8 @@ typedef struct {
 typedef struct {
   int64_t  epoch_s;   // Unix timestamp stamped when the 60s window closes
   uint32_t uptime_s;
+  bool     calibrated;
+  float    cal_offset_db;
   float    bb_leq;
   float    bb_l90;
   float    bb_peak;
@@ -70,6 +72,9 @@ typedef struct {
   uint32_t    vbat_mv;
   int         rssi;
   bool        sd_ok;
+  bool        env_ok;   // Phase 5: SHTC3 ambient reading valid
+  float       temp_c;   // Ambient temperature (°C)
+  float       rh_pct;   // Relative humidity (%RH)
   uint32_t    hf_events_today;
 } MinuteSysInfo_t;
 
