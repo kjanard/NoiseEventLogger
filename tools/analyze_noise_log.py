@@ -383,10 +383,19 @@ def find_rejected_clusters(
     cricket_8k_mask = non_alert & (ex[:, 21] >= 4.5) & (prom_8k >= 3.0)
 
     # 2. Evening 16-20 kHz ultrasonic events (26-band logs only)
+    # Require strong emergence over both the 48 kHz anechoic floor and quiet baseline,
+    # plus >=10 dB prominence over 10-12.5 kHz so daytime outdoor ambient & water spray
+    # are not mislabeled as narrowband ultrasonic events.
     if n_bands >= 26:
         ultra_ex = np.maximum(ex[:, 24], ex[:, 25])
+        ultra_delta = np.maximum(delta_mat[:, 24], delta_mat[:, 25])
         ultra_l90 = np.maximum(l90_mat[:, 24], l90_mat[:, 25])
-        ultra_mask = non_alert & (ultra_ex >= 6.0) & ((ultra_l90 - hf_ref_l90) >= 4.0)
+        ultra_mask = (
+            non_alert
+            & (ultra_ex >= 12.0)
+            & (ultra_delta >= 8.0)
+            & ((ultra_l90 - hf_ref_l90) >= 10.0)
+        )
     else:
         ultra_mask = np.zeros(len(df), dtype=bool)
 

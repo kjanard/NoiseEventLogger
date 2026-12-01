@@ -29,7 +29,7 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 - **`ES8311` DMA Tail Drain & Deep-Sleep Wakeup (`speaker_tone.cpp`, `NoiseEventLogger.ino`):**
   - Increased post-chime silence drain to `45 ms` (`> 32 ms` DMA FIFO) with short-note fade clamping and idle-low `PIN_I2S_DOUT`, and added `gpio_deep_sleep_hold_dis()` in `setup()`.
 - **Offline Analyzer Edge Cases & Doc Sync (`tools/analyze_noise_log.py`, `board_pins.h`, `SPEC.md`, `README.md`):**
-  - Added single-row CSV `pcolormesh` support, `rh_pct == 0.0` / empty-slice guards, empty valid-timestamp error handling, `--band-offsets` for raw-floor emergence parity with `CAL BAND` trims, and replaced the hardcoded `18:42` check with optional `--evening-check HH:MM`; refreshed comments and docs in `board_pins.h`, `SPEC.md`, and `README.md`.
+  - Added single-row CSV `pcolormesh` support, `rh_pct == 0.0` / empty-slice guards, empty valid-timestamp error handling, `--band-offsets` for raw-floor emergence parity with `CAL BAND` trims, tightened `16–20 kHz` rejected-cluster gating (`ex >= 12 dB`, `delta_quiet >= 8 dB`, `prom >= 10 dB`) to exclude daytime outdoor ambient and water spray, and replaced the hardcoded `18:42` check with optional `--evening-check HH:MM`; refreshed comments and docs in `board_pins.h`, `SPEC.md`, and `README.md`.
 
 ---
 
