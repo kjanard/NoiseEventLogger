@@ -138,7 +138,6 @@ void StorageLog_Shutdown() {
 bool StorageLog_AppendMinute(const MinuteReport_t &rec,
                              const char *ts_iso,
                              const char *date_ymd,
-                             float cal_db,
                              float gain_db,
                              bool marker,
                              uint32_t vbat_mv,
@@ -197,7 +196,6 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
 
   char row[1280];
   size_t pos = 0;
-  (void)cal_db;
   const char *safe_ts = (ts_iso != nullptr && ts_iso[0] != '\0') ? ts_iso : "null";
   const char *hf_band = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
 

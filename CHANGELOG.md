@@ -12,6 +12,27 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 
 ---
 
+## [0.5.1] - 2026-12-01 (Phase 5 Audit & Hardening Pass)
+
+### Fixed
+- **Non-Blocking HTTP/HTTPS Worker, Degraded Fallback & Permanent 4xx Handling (`network_sync.h/.cpp`, `NoiseEventLogger.ino`):**
+  - Offloaded HTTP POST requests to a dedicated low-priority `HttpPostTask` on Core 0 (spawned only when `INGEST_URL` is configured, keeping zero overhead in NTP-only/offline mode) protected by a mutex + sequence counter so `SystemIoTask` (`KEY`, `CAL`, `SHTC3`, RLCD) never stalls during network timeouts; degrades cleanly to NTP-only + local MicroSD logging if HTTP worker allocation/creation fails.
+  - Added `https://` support via `WiFiClientSecure` (using optional `INGEST_ROOT_CA` or `setInsecure()`), dropped permanent `4xx` rejections (`!= 408`, `!= 429`) instead of wedging the queue head forever, and added `NetworkSync_Shutdown()` for safe deep sleep.
+- **Startup RTOS Task Safety & NVS Persistence Verification (`NoiseEventLogger.ino`, `calibration.h/.cpp`):**
+  - Verified `AudioDspTask` and `SystemIoTask` creation results in `setup()` with clean peripheral shutdown on failure, and verified every `Preferences` write (`putBool`, `putFloat`, `putBytes`) in `saveToNvs()` so RAM-only fallback is reported clearly.
+- **Atomic Calibration Snapshot & Unused Parameter Cleanup (`calibration.h/.cpp`, `dsp_octave.h/.cpp`, `storage_log.h/.cpp`, `NoiseEventLogger.ino`):**
+  - Guarded `(s_calibrated, s_offset_db)` under a FreeRTOS spinlock (`Calibration_GetSnapshot()`) so Core 1 never observes a torn pair during live `CAL` commands, stored the per-minute calibration snapshot inside `MinuteReport_t`, and removed the redundant `cal_db` parameter from `StorageLog_AppendMinute()`.
+- **`PCF85063` RTC Preservation & Dynamic ISO-8601 Timezone (`rtc_time.cpp`):**
+  - Preserved an already-accurate `PCF85063` across firmware uploads when `rtc_epoch` is ahead of `build_epoch` within `5` minutes (preventing compile/upload lag from stepping the clock backwards), and formatted the ISO-8601 offset dynamically via `strftime("%z")` instead of hardcoding `+07:00`.
+- **`SHTC3` Runtime Recovery & Delta Health Warnings (`env_sensor.cpp`, `NoiseEventLogger.ino`):**
+  - Added non-blocking `60 s` re-probe recovery in `EnvSensor_Poll()` when `SHTC3` misses ACK at boot, and switched `loop()` `[Warn]` printing to delta-based reporting so a single past error does not repeat every `10 s`.
+- **`ES8311` DMA Tail Drain & Deep-Sleep Wakeup (`speaker_tone.cpp`, `NoiseEventLogger.ino`):**
+  - Increased post-chime silence drain to `45 ms` (`> 32 ms` DMA FIFO) with short-note fade clamping and idle-low `PIN_I2S_DOUT`, and added `gpio_deep_sleep_hold_dis()` in `setup()`.
+- **Offline Analyzer Edge Cases & Doc Sync (`tools/analyze_noise_log.py`, `board_pins.h`, `SPEC.md`, `README.md`):**
+  - Added single-row CSV `pcolormesh` support, `rh_pct == 0.0` / empty-slice guards, empty valid-timestamp error handling, `--band-offsets` for raw-floor emergence parity with `CAL BAND` trims, and replaced the hardcoded `18:42` check with optional `--evening-check HH:MM`; refreshed comments and docs in `board_pins.h`, `SPEC.md`, and `README.md`.
+
+---
+
 ## [0.5.0] - 2026-11-30 (Phase 5: `SHTC3` Environmental Telemetry & 75-Column Schema)
 
 ### Added

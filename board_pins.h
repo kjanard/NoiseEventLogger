@@ -28,7 +28,7 @@ static constexpr uint32_t I2C_BUS_FREQ_HZ    = 400000;
 // - PCF85063: reference/examples/arduino/examples/04_I2C_PCF85063/04_I2C_PCF85063.ino (line 10)
 // - SHTC3:    reference/examples/arduino/examples/04_I2C_PCF85063/i2c_equipment.h (line 31)
 static constexpr uint8_t  I2C_ADDR_ES7210    = 0x40;  // Dual-mic audio ADC
-static constexpr uint8_t  I2C_ADDR_ES8311    = 0x18;  // Audio DAC codec (unused in logger)
+static constexpr uint8_t  I2C_ADDR_ES8311    = 0x18;  // Audio DAC codec (transient startup/shutdown chimes only)
 static constexpr uint8_t  I2C_ADDR_PCF85063  = 0x51;  // Hardware RTC
 static constexpr uint8_t  I2C_ADDR_SHTC3     = 0x70;  // Temp & humidity sensor
 
@@ -41,8 +41,8 @@ static constexpr int      PIN_I2S_MCLK       = 16;
 static constexpr int      PIN_I2S_BCLK       = 9;
 static constexpr int      PIN_I2S_WS         = 45;
 static constexpr int      PIN_I2S_DIN        = 10;    // ESP32-S3 RX <- ES7210 SDOUT
-static constexpr int      PIN_I2S_DOUT       = 8;     // ESP32-S3 TX -> ES8311 SDIN (unused)
-static constexpr int      PIN_PA_CTRL        = 46;    // Speaker amp enable (hold LOW)
+static constexpr int      PIN_I2S_DOUT       = 8;     // ESP32-S3 TX -> ES8311 SDIN (chimes only; LOW during logging)
+static constexpr int      PIN_PA_CTRL        = 46;    // Speaker amp enable (HIGH during chimes, LOW during logging)
 
 // --- ST7305 Reflective LCD 4.2" (400x300) SPI ---
 // Sources:

@@ -17,11 +17,13 @@ constexpr uint16_t SHTC3_CMD_MEAS_T_RH_POLLING = 0x7866;  // T first, no clock s
 
 constexpr uint8_t  SHTC3_CRC_POLY              = 0x31;
 constexpr uint8_t  SHTC3_CRC_INIT              = 0xFF;
+constexpr uint32_t ENV_REINIT_RETRY_MS         = 60000UL;  // Retry SHTC3 probe every 60s if missed at boot
 
 enum EnvFsmState {
   ENV_FSM_IDLE = 0,
   ENV_FSM_WAKE_WAIT,
-  ENV_FSM_MEAS_WAIT
+  ENV_FSM_MEAS_WAIT,
+  ENV_FSM_REINIT_WAKE_WAIT
 };
 
 TwoWire          *s_wire             = nullptr;
@@ -193,19 +195,20 @@ bool EnvSensor_Init(TwoWire &wire, SemaphoreHandle_t i2c_mutex) {
   s_min_raw_temp_sum = 0.0;
   s_min_raw_rh_sum   = 0.0;
   s_min_sample_count = 0;
+  s_last_poll_ms     = millis();
 
   // Wake -> Soft Reset -> Verify SHTC3 ID
   writeCmdLocked(SHTC3_CMD_WAKEUP);
   delay(2);
   if (!writeCmdLocked(SHTC3_CMD_SOFT_RESET)) {
-    Serial.printf("[Env] SHTC3 (0x%02X) did not ACK (degraded: env_ok=false)\n", I2C_ADDR_SHTC3);
+    Serial.printf("[Env] SHTC3 (0x%02X) did not ACK (degraded: env_ok=false; retrying every 60s)\n", I2C_ADDR_SHTC3);
     return false;
   }
   delay(2);
 
   if (!readIdLocked(&s_sensor_id)) {
     writeCmdLocked(SHTC3_CMD_SLEEP);
-    Serial.printf("[Env] SHTC3 (0x%02X) ID/CRC check failed (degraded: env_ok=false)\n", I2C_ADDR_SHTC3);
+    Serial.printf("[Env] SHTC3 (0x%02X) ID/CRC check failed (degraded: env_ok=false; retrying every 60s)\n", I2C_ADDR_SHTC3);
     return false;
   }
   s_present = true;
@@ -248,11 +251,43 @@ bool EnvSensor_Init(TwoWire &wire, SemaphoreHandle_t i2c_mutex) {
 }
 
 void EnvSensor_Poll() {
-  if (!s_present || s_wire == nullptr) {
+  if (s_wire == nullptr) {
     return;
   }
 
   const uint32_t now_ms = millis();
+  if (!s_present) {
+    if (s_fsm == ENV_FSM_REINIT_WAKE_WAIT) {
+      if ((now_ms - s_fsm_ts_ms) >= 2UL) {
+        if (readIdLocked(&s_sensor_id)) {
+          s_present = true;
+          s_consec_errors = 0;
+          Serial.printf("[Env] SHTC3 (0x%02X) recovered | ID=0x%04X\n", I2C_ADDR_SHTC3, s_sensor_id);
+          if (writeCmdLocked(SHTC3_CMD_MEAS_T_RH_POLLING)) {
+            s_fsm       = ENV_FSM_MEAS_WAIT;
+            s_fsm_ts_ms = now_ms;
+          } else {
+            writeCmdLocked(SHTC3_CMD_SLEEP);
+            s_fsm          = ENV_FSM_IDLE;
+            s_last_poll_ms = now_ms;
+          }
+        } else {
+          writeCmdLocked(SHTC3_CMD_SLEEP);
+          s_fsm          = ENV_FSM_IDLE;
+          s_last_poll_ms = now_ms;
+        }
+      }
+    } else if ((now_ms - s_last_poll_ms) >= ENV_REINIT_RETRY_MS) {
+      if (writeCmdLocked(SHTC3_CMD_WAKEUP)) {
+        s_fsm       = ENV_FSM_REINIT_WAKE_WAIT;
+        s_fsm_ts_ms = now_ms;
+      } else {
+        s_last_poll_ms = now_ms;
+      }
+    }
+    return;
+  }
+
   switch (s_fsm) {
     case ENV_FSM_IDLE:
       if ((now_ms - s_last_poll_ms) >= ENV_POLL_INTERVAL_MS) {

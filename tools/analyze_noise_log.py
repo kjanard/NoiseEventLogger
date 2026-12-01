@@ -151,16 +151,52 @@ def extract_valid_env(df: pd.DataFrame) -> Tuple[bool, np.ndarray, np.ndarray, n
     return True, temp_v, rh_v, dew_v
 
 
+def parse_band_offsets(
+    spec: Optional[str],
+    suffixes: List[str],
+    labels: List[str],
+) -> np.ndarray:
+    """Parse optional '--band-offsets' (e.g. '3.15k:-1.0,4k:0.5' or '17:-1.0') into per-band dB array."""
+    offsets = np.zeros(len(suffixes), dtype=float)
+    if not spec:
+        return offsets
+    name_to_i = {s.lower(): i for i, s in enumerate(suffixes)}
+    for i, lbl in enumerate(labels):
+        name_to_i[lbl.lower()] = i
+    for raw_item in spec.split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise ValueError(f"Invalid --band-offsets entry '{item}', expected <band>:<dB>")
+        key, val_s = item.split(":", 1)
+        key = key.strip().lower()
+        val = float(val_s.strip())
+        if key in name_to_i:
+            idx = name_to_i[key]
+        else:
+            try:
+                idx = int(key)
+            except ValueError as exc:
+                raise ValueError(f"Unknown band '{key}' in --band-offsets") from exc
+            if idx < 0 or idx >= len(suffixes):
+                raise ValueError(f"Band index {idx} out of range 0..{len(suffixes) - 1}")
+        offsets[idx] = val
+    return offsets
+
+
 def detect_hf_minutes(
     l90_mat: np.ndarray,
     leq_mat: np.ndarray,
     floor_mat: np.ndarray,
     suffixes: List[str],
     ts_dt: Optional[pd.Series] = None,
+    band_offsets: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
     """Apply the v0.4.1 2-5 kHz gas burner hump detector + L90 persistence across every row."""
     n_rows = l90_mat.shape[0]
-    ex = l90_mat - floor_mat
+    raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
+    ex = raw_l90_mat - floor_mat
 
     core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
     core_peak_ex = np.maximum(ex[:, 17], ex[:, 18])
@@ -328,10 +364,12 @@ def find_rejected_clusters(
     quiet_vec: np.ndarray,
     suffixes: List[str],
     has_valid_floor: bool = True,
+    band_offsets: Optional[np.ndarray] = None,
 ) -> List[RejectedCluster]:
     """Classify non-target confounder clusters rejected by the 2-5 kHz burner detector."""
     delta_mat = l90_mat - quiet_vec
-    ex = (l90_mat - floor_mat) if has_valid_floor else delta_mat
+    raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
+    ex = (raw_l90_mat - floor_mat) if has_valid_floor else delta_mat
     non_alert = ~df["hf_alert"].to_numpy()
     ts = df["ts_dt"]
     n_bands = l90_mat.shape[1]
@@ -740,9 +778,21 @@ def main() -> int:
         help="Calibration offset (dB, e.g. 120.5) for dBSPL CSVs lacking a cal_db column",
     )
     parser.add_argument(
+        "--band-offsets",
+        type=str,
+        default=None,
+        help="Optional per-band CAL BAND trims to subtract from floor emergence (e.g. '3.15k:-1.0,4k:0.5')",
+    )
+    parser.add_argument(
         "--use-device-alert",
         action="store_true",
         help="Use on-device hf_alert/hf_band_hz/hf_prom_db columns from CSV instead of recomputing",
+    )
+    parser.add_argument(
+        "--evening-check",
+        type=str,
+        default=None,
+        help="Optional HH:MM cutoff to report evening/nighttime alert count (e.g. 19:00)",
     )
     args = parser.parse_args()
 
@@ -752,6 +802,8 @@ def main() -> int:
 
     df["ts_dt"] = pd.to_datetime(df["ts"], errors="coerce")
     df = df.dropna(subset=["ts_dt"]).sort_values("ts_dt").reset_index(drop=True)
+    if df.empty:
+        raise SystemExit(f"No rows with valid timestamps in CSV: {args.csv_path}")
 
     # Detect Phase 3 (24-band), Phase 4 (26-band), or Phase 5 (26-band + cal_db + SHTC3) CSV schema
     has_p4_bands = "l90_16k" in df.columns and "l90_20k" in df.columns
@@ -783,6 +835,8 @@ def main() -> int:
         has_valid_floor = False
     else:
         has_valid_floor = True
+
+    band_offsets = parse_band_offsets(args.band_offsets, suffixes, disp_labels)
 
     l90_cols = [f"l90_{s}" for s in suffixes]
     leq_cols = [f"leq_{s}" for s in suffixes]
@@ -839,7 +893,9 @@ def main() -> int:
             for i, b in enumerate(peak_bands)
         ]
     else:
-        det_full = detect_hf_minutes(full_l90, full_leq, floor_mat, suffixes, ts_dt=df["ts_dt"])
+        det_full = detect_hf_minutes(
+            full_l90, full_leq, floor_mat, suffixes, ts_dt=df["ts_dt"], band_offsets=band_offsets
+        )
         for col in det_full.columns:
             df[col] = det_full[col]
 
@@ -865,7 +921,7 @@ def main() -> int:
         df_win, win_l90, quiet_vec, quiet_la90, suffixes, gap_bridge_min=args.gap_bridge
     )
     rejected = find_rejected_clusters(
-        df_win, win_l90, win_floor, quiet_vec, suffixes, has_valid_floor=has_valid_floor
+        df_win, win_l90, win_floor, quiet_vec, suffixes, has_valid_floor=has_valid_floor, band_offsets=band_offsets
     )
 
     date_str = df_win["ts_dt"].iloc[0].strftime("%Y-%m-%d")
@@ -913,9 +969,10 @@ def main() -> int:
         schema_label,
     )
 
-    evening_alerts = int(((df["ts_dt"].dt.strftime("%H:%M") >= "18:42") & df["hf_alert"]).sum())
     print(f"[OK] Schema: {schema_label} | Full rows: {len(df)} | Window rows: {len(df_win)}")
-    print(f"[OK] Evening alerts >=18:42 (Cricket/Ultrasonic False-Positive check): {evening_alerts}")
+    if args.evening_check:
+        evening_alerts = int(((df["ts_dt"].dt.strftime("%H:%M") >= args.evening_check) & df["hf_alert"]).sum())
+        print(f"[OK] Evening alerts >={args.evening_check} (Cricket/Ultrasonic False-Positive check): {evening_alerts}")
     print(f"[OK] Quiet Baseline: {quiet_label} (LA90={quiet_la90:.1f})")
     print(f"[OK] Detected HF Episodes ({len(episodes)}, active={sum(e.active_min for e in episodes)}m):")
     for ep in episodes:

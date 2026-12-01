@@ -13,7 +13,6 @@ bool StorageLog_Init();
 bool StorageLog_AppendMinute(const MinuteReport_t &rec,
                              const char *ts_iso,
                              const char *date_ymd,
-                             float cal_db,
                              float gain_db,
                              bool marker,
                              uint32_t vbat_mv,

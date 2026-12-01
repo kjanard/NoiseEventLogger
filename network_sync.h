@@ -15,6 +15,7 @@ typedef enum {
 
 bool NetworkSync_Init();
 void NetworkSync_Poll();
+void NetworkSync_Shutdown();
 bool NetworkSync_EnqueueJson(const char *json_payload);
 
 bool NetworkSync_IsWifiConfigured();

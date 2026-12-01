@@ -587,8 +587,12 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
   if (s_sec_samples >= AUDIO_SAMPLE_RATE_HZ) {
     const uint32_t now_s = static_cast<uint32_t>(millis() / 1000UL);
     const float inv_frames = (s_sec_fft_frames > 0) ? (1.0f / static_cast<float>(s_sec_fft_frames)) : 1.0f;
-    const bool  sec_cal = Calibration_IsCalibrated();
-    const float cal_ofs = sec_cal ? Calibration_GetOffsetDb() : 0.0f;
+    bool  sec_cal = false;
+    float cal_ofs = 0.0f;
+    Calibration_GetSnapshot(&sec_cal, &cal_ofs);
+    if (!sec_cal) {
+      cal_ofs = 0.0f;
+    }
 
     const float avg_bb_pow  = static_cast<float>(s_sec_bb_power) * inv_frames;
     const float bb_raw_1s   = powerToDb(avg_bb_pow, 0.0f);
@@ -636,8 +640,12 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
     s_min_sec_idx++;
     if (s_min_sec_idx >= SECONDS_PER_MINUTE) {
       if (out_min != nullptr && out_min_ready != nullptr) {
-        const bool  min_cal     = Calibration_IsCalibrated();
-        const float min_cal_ofs = min_cal ? Calibration_GetOffsetDb() : 0.0f;
+        bool  min_cal     = false;
+        float min_cal_ofs = 0.0f;
+        Calibration_GetSnapshot(&min_cal, &min_cal_ofs);
+        if (!min_cal) {
+          min_cal_ofs = 0.0f;
+        }
         float raw_bb_leq = 0.0f;
         float raw_bb_l90 = 0.0f;
         computeMinuteStats(s_bb_1s_raw, 0.0f, &raw_bb_leq, &raw_bb_l90);

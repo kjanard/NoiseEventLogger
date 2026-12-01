@@ -265,7 +265,15 @@ bool RtcTime_Init(TwoWire &wire,
   const time_t rtc_epoch = valid_read ? mktime(&rtc_tm) : 0;
   const int rtc_year = rtc_tm.tm_year + 1900;
 
-  if (!is_new_upload && valid_read && !os_stopped && rtc_epoch >= build_epoch) {
+  // Preserve an already-accurate PCF85063 across firmware uploads when RTC is ahead
+  // of build_epoch within 5 minutes (compile/flash window), avoiding backward drift.
+  const bool rtc_ahead_near_build =
+      valid_read && !os_stopped && (rtc_epoch >= build_epoch) && ((rtc_epoch - build_epoch) <= 300);
+
+  if (valid_read && !os_stopped && rtc_epoch >= build_epoch && (!is_new_upload || rtc_ahead_near_build)) {
+    if (is_new_upload && nvs_ok) {
+      prefs.putLong64("bld_ep", static_cast<int64_t>(build_epoch));
+    }
     if (nvs_ok) prefs.end();
     setSystemClockFromEpoch(rtc_epoch);
     s_rtc_ok = true;
@@ -374,13 +382,20 @@ bool RtcTime_FormatIso8601(time_t epoch, char *buf, size_t len) {
   if (localtime_r(&epoch, &local_tm) == nullptr || (local_tm.tm_year + 1900) < 2000) {
     return false;
   }
-  const int n = snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02d+07:00",
+  char tz_raw[8] = {};
+  char tz_iso[8] = "+00:00";
+  if (strftime(tz_raw, sizeof(tz_raw), "%z", &local_tm) == 5 &&
+      (tz_raw[0] == '+' || tz_raw[0] == '-')) {
+    snprintf(tz_iso, sizeof(tz_iso), "%.3s:%.2s", tz_raw, tz_raw + 3);
+  }
+  const int n = snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02d%s",
                          local_tm.tm_year + 1900,
                          local_tm.tm_mon + 1,
                          local_tm.tm_mday,
                          local_tm.tm_hour,
                          local_tm.tm_min,
-                         local_tm.tm_sec);
+                         local_tm.tm_sec,
+                         tz_iso);
   return (n > 0 && static_cast<size_t>(n) < len);
 }
 

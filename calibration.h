@@ -14,6 +14,7 @@ float Calibration_GetOffsetDb();
 float Calibration_GetBandOffsetDb(uint8_t band_idx);
 float Calibration_GetTempOffsetC();
 bool Calibration_IsCalibrated();
+void Calibration_GetSnapshot(bool *out_calibrated, float *out_offset_db);
 const char *Calibration_GetUnitLabel();
 
 /**

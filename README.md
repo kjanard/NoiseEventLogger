@@ -134,22 +134,28 @@ NoiseEventLogger/
 
 ## Python Evidence Analyzer ([tools/analyze_noise_log.py](tools/analyze_noise_log.py))
 
-Works seamlessly on both legacy 24-band Phase 3 CSVs and 26-band Phase 4 CSVs (scaling anechoic floor by `gain_db` and plotting `marker` intervals when present):
+Works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (scaling anechoic floor by `gain_db` + `cal_db`, plotting `marker` intervals, and adding a 4th SHTC3 Temp/Dew/RH panel when present):
+
+Rows without valid timestamps are ignored; if no valid timestamp remains, the analyzer exits with a clear error.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-11-28.csv --start 08:10 --end 20:06 --baseline 18:10-18:44 --gap-bridge 3
+.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-11-30_p5.csv --start 08:10 --end 20:06 --baseline 18:10-18:44 --gap-bridge 3
 ```
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `csv_path` | *(required)* | Path to daily CSV log file (`YYYY-MM-DD.csv` or `_p4.csv`). |
+| `csv_path` | *(required)* | Path to daily CSV log file (`YYYY-MM-DD.csv`, `_p4.csv`, or `_p5.csv`). |
 | `--out-dir` | `reports/<date>` | Output folder for generated evidence artifacts. |
 | `--start` | Full file start | Optional window start (`HH:MM`). |
 | `--end` | Full file end | Optional window end (`HH:MM`). |
 | `--baseline` | Auto quietest window | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots. |
 | `--gap-bridge` | `3` | Maximum gap (minutes) bridged inside one continuous HF episode. |
+| `--cal-offset` | `None` | Optional global calibration offset (dB) for legacy `dBSPL` CSVs lacking `cal_db`. |
+| `--band-offsets` | `None` | Optional per-band `CAL BAND` trims (e.g. `3.15k:-1.0,4k:0.5`) to match firmware raw-floor emergence. |
+| `--use-device-alert` | `False` | Use on-device `hf_alert`/`hf_band_hz`/`hf_prom_db` columns instead of recomputing. |
+| `--evening-check` | `None` | Optional `HH:MM` cutoff (e.g. `19:00`) to print evening/nighttime false-positive alert count. |
 
 Generated outputs under `reports/<date>/`:
 - `<date>_evidence_spectrogram.png`: 3-panel spectrogram (or 4-panel with `SHTC3` Temp/Dew/RH timeline for Phase 5 logs).

@@ -217,8 +217,7 @@ void refreshUiSnapshotAndDraw(uint32_t vbat_mv) {
   s_uiState.vbat_mv         = vbat_mv;
   s_uiState.http_state      = NetworkSync_GetHttpState();
   s_uiState.http_queued     = NetworkSync_GetQueuedCount();
-  s_uiState.calibrated      = Calibration_IsCalibrated();
-  s_uiState.cal_offset_db   = Calibration_GetOffsetDb();
+  Calibration_GetSnapshot(&s_uiState.calibrated, &s_uiState.cal_offset_db);
   s_uiState.gain_db         = AudioCapture_GetConfiguredGainDb();
   s_uiState.marker_active   = s_markerActive;
   s_uiState.hf_events_today = s_hfEventsToday;
@@ -281,29 +280,52 @@ bool pollKeyButton() {
   return false;
 }
 
-void enterLowBatteryDeepSleep(uint32_t vbat_mv) {
-  Serial.printf("[Power] VBAT=%lu mV <= %u mV for %u min -> Safe shutdown & Deep Sleep\n",
-                static_cast<unsigned long>(vbat_mv),
-                LOW_BAT_CUTOFF_MV,
-                LOW_BAT_CONSECUTIVE_MIN);
+void stopAudioDspTask() {
+  if (s_audioTaskHandle == nullptr) {
+    return;
+  }
+
+  s_audioStopRequested.store(true, std::memory_order_release);
+  const uint32_t wait_start = millis();
+  while (!s_audioTaskStopped.load(std::memory_order_acquire) &&
+         (millis() - wait_start) < 1500UL) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  if (!s_audioTaskStopped.load(std::memory_order_acquire)) {
+    vTaskSuspend(s_audioTaskHandle);
+  }
+  memset(s_hop_buf, 0, sizeof(s_hop_buf));
+  s_audioTaskHandle = nullptr;
+}
+
+void haltAfterStartupTaskFailure(const char *task_name) {
+  Serial.printf("[ERROR] Failed to start %s; shutting down peripherals and halting\n", task_name);
   Serial.flush();
 
   detachInterrupt(digitalPinToInterrupt(PIN_BTN_KEY));
-  if (s_audioTaskHandle != nullptr) {
-    s_audioStopRequested.store(true, std::memory_order_release);
-    const uint32_t wait_start = millis();
-    while (!s_audioTaskStopped.load(std::memory_order_acquire) &&
-           (millis() - wait_start) < 1500UL) {
-      vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (!s_audioTaskStopped.load(std::memory_order_acquire)) {
-      vTaskSuspend(s_audioTaskHandle);
-    }
-    s_audioTaskHandle = nullptr;
+  stopAudioDspTask();
+  StorageLog_Shutdown();
+  NetworkSync_Shutdown();
+  EnvSensor_PowerDown(s_i2cMutex);
+  AudioCapture_PowerDown(s_i2cMutex);
+
+  while (true) {
+    delay(1000);
   }
+}
+
+void enterLowBatteryDeepSleep(uint32_t vbat_mv) {
+  Serial.printf("[Power] VBAT=%lu mV <= %lu mV for %u min -> Safe shutdown & Deep Sleep\n",
+                static_cast<unsigned long>(vbat_mv),
+                static_cast<unsigned long>(LOW_BAT_CUTOFF_MV),
+                static_cast<unsigned>(LOW_BAT_CONSECUTIVE_MIN));
+  Serial.flush();
+
+  detachInterrupt(digitalPinToInterrupt(PIN_BTN_KEY));
+  stopAudioDspTask();
 
   StorageLog_Shutdown();
-  WiFi.mode(WIFI_OFF);
+  NetworkSync_Shutdown();
   EnvSensor_PowerDown(s_i2cMutex);
   AudioCapture_PowerDown(s_i2cMutex);
   SpeakerTone_PlayShutdown(Wire, s_i2cMutex);
@@ -451,7 +473,6 @@ void SystemIoTask(void *arg) {
 
       const uint32_t vbat_mv = readBatteryMilliVolts();
       const int rssi = NetworkSync_GetRssi();
-      const float cal_db = min_report.calibrated ? min_report.cal_offset_db : 0.0f;
       const float gain_db = AudioCapture_GetConfiguredGainDb();
       const bool min_marker = s_markerActive || s_markerLatchedThisMin;
       s_markerLatchedThisMin = s_markerActive;
@@ -463,7 +484,6 @@ void SystemIoTask(void *arg) {
       const bool sd_ok = StorageLog_AppendMinute(min_report,
                                                  ts_iso,
                                                  date_ymd,
-                                                 cal_db,
                                                  gain_db,
                                                  min_marker,
                                                  vbat_mv,
@@ -570,7 +590,9 @@ void setup() {
   StorageLog_Init();
   DisplayUi_Init();
   refreshUiSnapshotAndDraw(readBatteryMilliVolts());
-  NetworkSync_Init();
+  if (!NetworkSync_Init()) {
+    Serial.println("[Net] WARN: HTTP worker degraded -> continuing with local MicroSD & NTP logging");
+  }
 
   // Phase 4 DSP initialization & self-test
   if (!DspOctave_Init()) {
@@ -640,21 +662,28 @@ void setup() {
     }
   }
 
-  xTaskCreatePinnedToCore(AudioDspTask,
-                          "AudioDspTask",
-                          AUDIO_DSP_TASK_STACK,
-                          nullptr,
-                          AUDIO_DSP_TASK_PRIO,
-                          &s_audioTaskHandle,
-                          AUDIO_DSP_TASK_CORE);
+  const BaseType_t audio_task_result = xTaskCreatePinnedToCore(AudioDspTask,
+                                                               "AudioDspTask",
+                                                               AUDIO_DSP_TASK_STACK,
+                                                               nullptr,
+                                                               AUDIO_DSP_TASK_PRIO,
+                                                               &s_audioTaskHandle,
+                                                               AUDIO_DSP_TASK_CORE);
+  if (audio_task_result != pdPASS) {
+    s_audioTaskHandle = nullptr;
+    haltAfterStartupTaskFailure("AudioDspTask");
+  }
 
-  xTaskCreatePinnedToCore(SystemIoTask,
-                          "SystemIoTask",
-                          SYSTEM_IO_TASK_STACK,
-                          nullptr,
-                          SYSTEM_IO_TASK_PRIO,
-                          nullptr,
-                          SYSTEM_IO_TASK_CORE);
+  const BaseType_t io_task_result = xTaskCreatePinnedToCore(SystemIoTask,
+                                                            "SystemIoTask",
+                                                            SYSTEM_IO_TASK_STACK,
+                                                            nullptr,
+                                                            SYSTEM_IO_TASK_PRIO,
+                                                            nullptr,
+                                                            SYSTEM_IO_TASK_CORE);
+  if (io_task_result != pdPASS) {
+    haltAfterStartupTaskFailure("SystemIoTask");
+  }
 
   Serial.printf("[RTOS] AudioDspTask->Core%d (prio %u) | SystemIoTask->Core%d (prio %u) | SecQ=%u MinQ=%u\n\n",
                 AUDIO_DSP_TASK_CORE, static_cast<unsigned>(AUDIO_DSP_TASK_PRIO),
@@ -665,17 +694,26 @@ void setup() {
 
 void loop() {
   static uint32_t last_health_check_ms = 0;
+  static uint32_t last_i2s_err  = 0;
+  static uint32_t last_sec_drop = 0;
+  static uint32_t last_min_drop = 0;
   const uint32_t now_ms = millis();
   if (now_ms - last_health_check_ms >= 10000UL) {
     last_health_check_ms = now_ms;
     const uint32_t i2s_err  = s_i2sReadErrors.load();
     const uint32_t sec_drop = s_secQueueDropped.load();
     const uint32_t min_drop = s_minQueueDropped.load();
-    if (i2s_err > 0 || sec_drop > 0 || min_drop > 0) {
-      Serial.printf("[Warn] i2s_err=%lu sec_drop=%lu min_drop=%lu\n",
+    if (i2s_err != last_i2s_err || sec_drop != last_sec_drop || min_drop != last_min_drop) {
+      Serial.printf("[Warn] i2s_err=%lu (+%lu) sec_drop=%lu (+%lu) min_drop=%lu (+%lu)\n",
                     static_cast<unsigned long>(i2s_err),
+                    static_cast<unsigned long>(i2s_err - last_i2s_err),
                     static_cast<unsigned long>(sec_drop),
-                    static_cast<unsigned long>(min_drop));
+                    static_cast<unsigned long>(sec_drop - last_sec_drop),
+                    static_cast<unsigned long>(min_drop),
+                    static_cast<unsigned long>(min_drop - last_min_drop));
+      last_i2s_err  = i2s_err;
+      last_sec_drop = sec_drop;
+      last_min_drop = min_drop;
     }
   }
   vTaskDelay(pdMS_TO_TICKS(1000));
