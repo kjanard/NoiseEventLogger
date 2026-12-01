@@ -8,7 +8,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 
 ---
 
-## Key Features (Phase 4)
+## Key Features (Phase 5 / `v0.5.1`)
 - **Privacy-by-Design (Zero Raw Audio Retention):** Raw PCM DMA and hop buffers live strictly in RAM and are zero-wiped (`memset(..., 0, ...)`) immediately after DSP/FFT processing. Audio is never saved or streamed.
 - **48 kHz Precision Acoustic Front-End:** `ES7210` dual-mic ADC in 4-slot TDM Master RX at `48,000 Hz` (`MCLK = 12.288 MHz`, `0 ppm` divider error on `PLL_F160M`), fixed manual PGA gain (`+33.0 dB` via `ES7210_MIC_GAIN_DB` / `REG 0x43..0x46 = 0x1B`), AGC and automute disabled.
 - **Real-Time Core 1 DSP (`esp-dsp` + Time-Domain IEC 61672-1):**
@@ -52,14 +52,14 @@ Copy [secrets.example.h](secrets.example.h) to `secrets.h` (gitignored) and choo
 | Mode | `WIFI_SSID` | `INGEST_URL` | Wi-Fi Behavior |
 | :--- | :---: | :---: | :--- |
 | **1. Pure Offline** | `""` | `""` | Wi-Fi disabled (`W:OFF`). Uses `PCF85063` RTC + MicroSD + RLCD only. |
-| **2. NTP-Only Auto-Sleep** *(Recommended for field battery use)* | `"YourSSID"` | `""` | Connects at boot, updates `PCF85063` via SNTP, then calls `WiFi.mode(WIFI_OFF)` (`W:SLP`). Wakes once every `24 h` to re-sync NTP. Radio also powers off during retry backoff. |
-| **3. Live HTTP Ingest** | `"YourSSID"` | `"https://..."` | Keeps Wi-Fi active (`W:-XXdB`) and flushes the 16-slot PSRAM ring buffer (`POST` with Bearer auth if `INGEST_AUTH_TOKEN` is set). |
+| **2. NTP-Only Auto-Sleep** *(Recommended for field battery use)* | `"YourSSID"` | `""` | Connects at boot, updates `PCF85063` via SNTP, then calls `WiFi.mode(WIFI_OFF)` (`W:SLP`) with zero HTTP PSRAM queue allocation (`~26 mV/hr` field drain). Wakes once every `24 h` to re-sync NTP. Radio also powers off during retry backoff. |
+| **3. Live HTTP/HTTPS Ingest** | `"YourSSID"` | `"https://..."` | Keeps Wi-Fi active (`W:-XXdB`) and flushes the 16-slot PSRAM ring buffer asynchronously via dedicated Core 0 `HttpPostTask` (`WiFiClientSecure` for `https://`, Bearer auth if `INGEST_AUTH_TOKEN` is set, drops permanent `4xx`). |
 
 ### Low-Battery SD Card Integrity Guard
 - Reads `PIN_BAT_ADC` (`GPIO 4`) each minute.
 - If `2500 mV <= vbat_mv <= 3350 mV` (`LOW_BAT_MIN_PRESENT_MV` .. `LOW_BAT_CUTOFF_MV`) for **`3` consecutive minutes**:
-  1. Safely flushes and unmounts `SD_MMC` (`StorageLog_Shutdown()`).
-  2. Powers down Wi-Fi and `ES7210` (`AudioCapture_PowerDown()`).
+  1. Safely stops `AudioDspTask`, flushes and unmounts `SD_MMC` (`StorageLog_Shutdown()`).
+  2. Shuts down Wi-Fi/HTTP (`NetworkSync_Shutdown()`), `SHTC3` (`EnvSensor_PowerDown()`), and `ES7210` (`AudioCapture_PowerDown()`), then plays the `ES8311` descending shutdown chime (`SpeakerTone_PlayShutdown()`).
   3. Renders **`LOW BATTERY - SLEEP`** on the `ST7305` RLCD and locks `PIN_RLCD_RST` via `gpio_deep_sleep_hold_en()` so the alert remains visible.
   4. Enters `esp_deep_sleep_start()` (wakeable via `KEY` on `GPIO 18` or `RESET` / charging).
 
@@ -98,8 +98,8 @@ NoiseEventLogger/
 ├── reference/              # Official Waveshare ESP32-S3-RLCD-4.2 demos (read-only, Waveshare license)
 ├── LICENSE                 # Non-Commercial & Share-Alike software license (NC-SA 1.0)
 ├── CHANGELOG.md            # Versioned acoustic/firmware/schema changelog
-├── SPEC.md                 # Full engineering & mathematical specification (Phases 1–4)
-├── TODO.md                 # IEC 61672 L1–L3 PTEC roadmap & Phase 5 SHTC3 backlog
+├── SPEC.md                 # Full engineering & mathematical specification (Phases 1–5)
+├── TODO.md                 # IEC 61672 L1–L3 PTEC roadmap & outdoor enclosure backlog
 ├── requirements.txt        # Python packages for offline analyzer
 ├── tools/
 │   └── analyze_noise_log.py# Daily spectrogram & nuisance evidence report generator
@@ -114,7 +114,7 @@ NoiseEventLogger/
 ├── speaker_tone.h / .cpp   # Phase 5: Transient ES8311 startup & shutdown status chimes
 ├── rtc_time.h / .cpp       # PCF85063 driver + NTP sync (UTC+7 / ICT-7)
 ├── storage_log.h / .cpp    # SD_MMC 1-bit 75-column daily CSV logger (_p5.csv schema guard)
-├── network_sync.h / .cpp   # Non-blocking Wi-Fi (NTP-only auto WIFI_OFF) & 1536B HTTP queue
+├── network_sync.h / .cpp   # Non-blocking Wi-Fi (NTP-only auto WIFI_OFF) & async HTTP/HTTPS worker
 └── display_ui.h / .cpp     # ST7305 400x300 26-band RLCD driver & live spectrum UI
 ```
 
@@ -141,7 +141,7 @@ Rows without valid timestamps are ignored; if no valid timestamp remains, the an
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-11-30_p5.csv --start 08:10 --end 20:06 --baseline 18:10-18:44 --gap-bridge 3
+.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-12-01.csv --evening-check 18:30 --gap-bridge 3
 ```
 
 | Option | Default | Description |

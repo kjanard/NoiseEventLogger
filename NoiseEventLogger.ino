@@ -50,10 +50,10 @@ std::atomic<uint32_t> s_minQueueDropped{0};
 TaskHandle_t          s_audioTaskHandle = nullptr;
 std::atomic<bool>     s_audioStopRequested{false};
 std::atomic<bool>     s_audioTaskStopped{false};
-volatile bool         s_keyIrqPending = false;
+std::atomic<bool>     s_keyIrqPending{false};
 
 void IRAM_ATTR onKeyBtnFallingIrq() {
-  s_keyIrqPending = true;
+  s_keyIrqPending.store(true, std::memory_order_release);
 }
 
 uint32_t readBatteryMilliVolts() {
@@ -244,9 +244,9 @@ bool pollKeyButton() {
   static uint32_t s_last_toggle_ms = 0;
 
   const uint32_t now_ms = millis();
-  if (s_keyIrqPending) {
-    s_keyIrqPending = false;
-    if ((now_ms - s_last_toggle_ms) >= 250UL) {
+  if (s_keyIrqPending.exchange(false, std::memory_order_acq_rel)) {
+    // Ignore wake-from-deep-sleep release bounce within 300 ms of boot and enforce 250 ms cooldown
+    if (now_ms >= 300UL && (now_ms - s_last_toggle_ms) >= 250UL) {
       s_markerActive = !s_markerActive;
       if (s_markerActive) {
         s_markerLatchedThisMin = true;
@@ -559,7 +559,7 @@ void setup() {
   gpio_deep_sleep_hold_dis();
   pinMode(PIN_BTN_KEY, INPUT_PULLUP);
   delay(5);
-  s_keyIrqPending = false;
+  s_keyIrqPending.store(false, std::memory_order_release);
   attachInterrupt(digitalPinToInterrupt(PIN_BTN_KEY), onKeyBtnFallingIrq, FALLING);
 
   // Keep speaker amplifier powered down during acoustic logging

@@ -333,10 +333,11 @@ bool Calibration_Init() {
     return false;
   }
 
-  const bool  active   = prefs.getBool(KEY_ACTIVE, false);
-  float       ofs      = prefs.getFloat(KEY_OFFSET_DB, DEFAULT_CALIBRATION_OFFSET_DB);
-  float       temp_ofs = prefs.getFloat(KEY_TEMP_OFS, DEFAULT_TEMP_OFFSET_C);
-  if (!active || !isfinite(ofs) || ofs < -20.0f || ofs > 160.0f) {
+  const bool  raw_active = prefs.getBool(KEY_ACTIVE, false);
+  float       ofs        = prefs.getFloat(KEY_OFFSET_DB, DEFAULT_CALIBRATION_OFFSET_DB);
+  float       temp_ofs   = prefs.getFloat(KEY_TEMP_OFS, DEFAULT_TEMP_OFFSET_C);
+  const bool  active     = raw_active && isfinite(ofs) && ofs >= -20.0f && ofs <= 160.0f;
+  if (!active) {
     ofs = 0.0f;
   }
   if (!isfinite(temp_ofs) || temp_ofs < -15.0f || temp_ofs > 15.0f) {
