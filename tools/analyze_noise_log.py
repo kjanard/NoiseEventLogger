@@ -338,9 +338,9 @@ def plot_executive_summary(
     gs = fig.add_gridspec(
         2,
         1,
-        height_ratios=[1.50, 1.05],
+        height_ratios=[1.54, 1.05],
         hspace=0.45,
-        left=0.172,
+        left=0.184,
         right=0.975,
         top=0.710 if has_mask_warn else 0.735,
         bottom=0.062,
@@ -352,7 +352,7 @@ def plot_executive_summary(
         ("TARGET: Gas Burner\n(Clean, 2–5 kHz)", "TARGET_CLEAN", "#c0392b", 0.54),
         ("TARGET: Burner + Water\nOverlap (Twin-Peak)", "TARGET_WM", "#e67e22", 0.54),
         ("Water / Fountain / Hose", "Broadband Water Spray / Fountain / Hose", "#0097a7", 0.44),
-        ("Night A/C / Pump\n(63–250 Hz)", "Low-Freq Compressor / Machinery (63–250 Hz)", "#b7950b", 0.44),
+        ("Low-Freq Traffic / A/C /\nPump (63–250 Hz)", "Low-Freq Traffic / A/C / Pump (63–250 Hz)", "#b7950b", 0.44),
         ("Crickets (8 kHz)", "Nighttime 8 kHz Insect Tones (Crickets)", "#8d6e63", 0.44),
         ("Ultrasonic (16–20 kHz)", "Evening 16–20 kHz Ultrasonic Events", "#c2185b", 0.44),
     ]
@@ -456,23 +456,31 @@ def plot_executive_summary(
         for ep, xc, txt, (xt, tier) in zip(ep_objs, ep_centers, ep_labels, placed):
             is_wm = ep.detect_mode == "water_masked"
             y_anchor = (y_positions[1] + 0.27) if is_wm else (y_positions[0] + 0.27)
-            y_txt = y_positions[0] + 0.42 + (tier * 0.52)
+            y_txt = y_positions[0] + 0.46 + (tier * 0.68)
             txt_c = "#a04000" if is_wm else "#922b21"
             bg_b = "#fef5e7" if is_wm else "#fff5f5"
             ed_b = "#e67e22" if is_wm else "#e6b0aa"
             arr_c = "#d35400" if is_wm else "#c0392b"
-            ax_gantt.annotate(
+            # Draw leader line behind all callout boxes (zorder=4) so lines never cross over text (zorder=7)
+            ax_gantt.plot(
+                [xc, xt],
+                [y_anchor, y_txt],
+                color=arr_c,
+                linewidth=0.80,
+                alpha=0.85,
+                zorder=4,
+            )
+            ax_gantt.text(
+                xt,
+                y_txt,
                 txt,
-                xy=(xc, y_anchor),
-                xytext=(xt, y_txt),
                 ha="center",
                 va="bottom",
                 fontsize=7.3,
                 fontweight="bold",
                 color=txt_c,
-                bbox=dict(boxstyle="round,pad=0.20", facecolor=bg_b, edgecolor=ed_b, lw=0.85),
-                arrowprops=dict(arrowstyle="-", color=arr_c, lw=0.75, connectionstyle="arc3,rad=0.0"),
-                zorder=5,
+                bbox=dict(boxstyle="round,pad=0.22", facecolor=bg_b, edgecolor=ed_b, lw=0.85),
+                zorder=7,
             )
 
     cat_to_lane = {spec[1]: (y_positions[i], spec[2], spec[3]) for i, spec in enumerate(lane_specs) if i >= 2}
@@ -533,10 +541,10 @@ def plot_executive_summary(
         )
 
     ax_gantt.set_yticks(y_positions)
-    ax_gantt.set_yticklabels([s[0] for s in lane_specs], fontsize=8.5, fontweight="bold")
+    ax_gantt.set_yticklabels([s[0] for s in lane_specs], fontsize=8.4, fontweight="bold")
     ax_gantt.get_yticklabels()[0].set_color("#a93226")
     ax_gantt.get_yticklabels()[1].set_color("#b95800")
-    top_pad = 0.15 + (used_tiers * 0.55) if used_tiers > 0 else -0.20
+    top_pad = 0.30 + (used_tiers * 0.72) if used_tiers > 0 else -0.20
     ax_gantt.set_ylim(-0.55, n_lanes + top_pad)
     ax_gantt.grid(True, axis="x", linestyle=":", alpha=0.35, zorder=0)
     ax_gantt.set_title(
@@ -558,56 +566,91 @@ def plot_executive_summary(
     delta_4k_smooth = pd.Series(delta_4k_pos).rolling(roll_win, center=True, min_periods=1).median().to_numpy()
     hump_pos = np.maximum(df_win["hf_prom_db"].to_numpy(dtype=float), 0.0)
     hump_smooth = pd.Series(hump_pos).rolling(roll_win, center=True, min_periods=1).median().to_numpy()
+    alert_mask = df_win["hf_alert"].to_numpy(dtype=bool)
 
+    # Full background curves rendered in calm muted slate so rejected ambient noise never steals focus
     ax_trend.plot(
         ts,
         delta_4k_smooth,
-        color="#c0392b",
-        linewidth=2.0,
-        label="4 kHz Emergence vs Quiet (+dB, 5m med)",
-        zorder=4,
+        color="#94a3b8",
+        linewidth=1.35,
+        alpha=0.58,
+        label="Ambient 4 kHz (Rejected)",
+        zorder=2,
     )
     ax_trend.plot(
         ts,
         hump_smooth,
-        color="#27ae60",
-        linewidth=1.7,
-        label="Burner Hump vs 10–12.5 kHz (+dB, 5m med)",
-        zorder=4,
+        color="#94a3b8",
+        linestyle=":",
+        linewidth=1.15,
+        alpha=0.55,
+        label="Ambient Hump (Rejected)",
+        zorder=2,
     )
     ax_trend.axhline(
         BURNER_MIN_HUMP_HF_DB,
-        color="#c0392b",
+        color="#94a3b8",
         linestyle="--",
-        linewidth=1.1,
-        alpha=0.85,
+        linewidth=1.0,
+        alpha=0.80,
         label=f"Clean Hump Gate (+{BURNER_MIN_HUMP_HF_DB:.0f} dB)",
-        zorder=3,
-    )
-
-    above_gate = hump_smooth >= BURNER_MIN_HUMP_HF_DB
-    ax_trend.fill_between(
-        ts,
-        BURNER_MIN_HUMP_HF_DB,
-        hump_smooth,
-        where=above_gate,
-        interpolate=True,
-        color="#e74c3c",
-        alpha=0.22,
-        label="Above +3 dB Gate",
         zorder=2,
     )
+
+    # Highlight ONLY Confirmed Burner episodes in vivid Dark Red (Clean) / Orange (Water-Masked) + subtle Green Hump
+    def plot_confirmed_segments(mode_val: str, line_c: str, lbl_txt: str) -> None:
+        m_idx = np.where(modes_arr == mode_val)[0]
+        if len(m_idx) == 0:
+            return
+        segs: List[List[int]] = [[int(m_idx[0])]]
+        for k_i in m_idx[1:]:
+            if (k_i - segs[-1][-1]) <= 1:
+                segs[-1].append(int(k_i))
+            else:
+                segs.append([int(k_i)])
+        for s_num, seg in enumerate(segs):
+            # Extend 1 index into adjacent alert point so clean/wm transitions join cleanly
+            i0 = max(0, seg[0] - 1) if (seg[0] > 0 and alert_mask[seg[0] - 1]) else seg[0]
+            i1 = seg[-1]
+            sl = slice(i0, i1 + 1)
+            ax_trend.plot(
+                ts.iloc[sl],
+                delta_4k_smooth[sl],
+                color=line_c,
+                linewidth=2.3,
+                marker="o" if (i1 == i0) else None,
+                markersize=2.8 if (i1 == i0) else 0,
+                label=lbl_txt if s_num == 0 else None,
+                zorder=5,
+            )
+
+    plot_confirmed_segments("clean", "#c0392b", "Burner 4 kHz (Clean)")
+    plot_confirmed_segments("water_masked", "#e67e22", "Burner 4 kHz (Water-Masked)")
+
+    if alert_mask.any():
+        hump_conf = np.where(alert_mask, hump_smooth, np.nan)
+        ax_trend.plot(
+            ts,
+            hump_conf,
+            color="#27ae60",
+            linewidth=1.55,
+            alpha=0.90,
+            label="Burner Hump (+dB)",
+            zorder=4,
+        )
+
     lbl_clean_done = False
     lbl_wm_done = False
     for ep in episodes:
         is_wm = ep.detect_mode == "water_masked"
         if is_wm:
             ep_c = "#e67e22"
-            ep_lbl = "Burner + Water Overlap" if not lbl_wm_done else None
+            ep_lbl = "Water-Masked Episode" if not lbl_wm_done else None
             lbl_wm_done = True
         else:
             ep_c = "#e74c3c"
-            ep_lbl = "Confirmed Burner (Clean/Mix)" if not lbl_clean_done else None
+            ep_lbl = "Clean / Mixed Episode" if not lbl_clean_done else None
             lbl_clean_done = True
         ax_trend.axvspan(
             ep.start_ts,
@@ -622,8 +665,41 @@ def plot_executive_summary(
         ax_trend.axvspan(ts.iloc[0], regime.start_ts, color="#bdc3c7", alpha=0.18, zorder=0)
         ax_trend.axvline(regime.start_ts, color="#34495e", linestyle="--", linewidth=1.0, zorder=3)
 
-    y_peak = float(max(np.nanmax(delta_4k_smooth), np.nanmax(hump_smooth), 10.0))
-    ax_trend.set_ylim(0.0, max(12.0, y_peak * 1.18))
+    # Anchor Y-axis scale to confirmed burner peaks so brief rejected spikes never squash real episodes
+    if alert_mask.any():
+        conf_peak = float(max(np.nanmax(delta_4k_smooth[alert_mask]), np.nanmax(hump_smooth[alert_mask]), 10.0))
+        y_top = max(12.0, float(np.ceil((conf_peak * 1.24) / 2.0) * 2.0))
+    else:
+        amb_peak = float(max(np.nanmax(delta_4k_smooth), 10.0))
+        y_top = max(12.0, float(np.ceil((amb_peak * 1.22) / 2.0) * 2.0))
+
+    # Label the single largest rejected non-burner spike if prominent (prevents stakeholder confusion)
+    non_alert_idx = np.where(~alert_mask)[0]
+    if len(non_alert_idx) > 0:
+        combined_non = np.maximum(delta_4k_smooth[non_alert_idx], hump_smooth[non_alert_idx])
+        best_rel = int(np.argmax(combined_non))
+        best_val = float(combined_non[best_rel])
+        if best_val >= max(8.5, y_top * 0.62):
+            pk_i = int(non_alert_idx[best_rel])
+            pk_ts = ts.iloc[pk_i]
+            pk_y = min(best_val, y_top * 0.94)
+            x_frac = (mdates.date2num(pk_ts) - x_lo_num) / span_num
+            dx_pts = -54 if x_frac > 0.78 else (10 if x_frac < 0.22 else -28)
+            ax_trend.annotate(
+                f"{pk_ts.strftime('%H:%M')} Rejected spike\n(non-burner, +{best_val:.0f} dB)",
+                xy=(pk_ts, pk_y),
+                xytext=(dx_pts, -14 if best_val >= y_top * 0.85 else 10),
+                textcoords="offset points",
+                ha="left" if dx_pts > 0 else "right",
+                va="top" if best_val >= y_top * 0.85 else "bottom",
+                fontsize=7.3,
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.75),
+                arrowprops=dict(arrowstyle="->", color="#64748b", lw=0.75),
+                zorder=6,
+            )
+
+    ax_trend.set_ylim(0.0, y_top)
     ax_trend.yaxis.set_major_locator(mticker.MaxNLocator(nbins=6, integer=True, steps=[1, 2, 4, 5, 10]))
     ax_trend.yaxis.set_major_formatter(mticker.FuncFormatter(lambda v, _: f"+{int(round(v))} dB" if v > 0 else "0 dB"))
     ax_trend.set_ylabel("Excess Above Quiet (+dB)", fontsize=9.5, fontweight="bold")
@@ -642,10 +718,10 @@ def plot_executive_summary(
     ax_trend.legend(
         loc="lower left",
         bbox_to_anchor=(0.0, 1.015),
-        ncol=3,
+        ncol=4,
         frameon=False,
-        fontsize=8.2,
-        columnspacing=1.2,
+        fontsize=7.8,
+        columnspacing=1.0,
     )
     format_hourly_xaxis(ax_trend, ts)
 
@@ -842,27 +918,36 @@ def plot_evidence_spectrogram(
         used_spec_tiers = max(t for _, t in placed) + 1
         for k, xc, lbl, (xt, tier) in zip(keep_idx, ep_centers, ep_labels, placed):
             is_wm = episodes[k].detect_mode == "water_masked"
-            y_box = n_bands + 1.25 + (tier * 1.18)
-            ax1.annotate(
+            y_box = n_bands + 1.40 + (tier * 1.85)
+            arr_c = "#d35400" if is_wm else "#c0392b"
+            # Draw leader line behind callout boxes (zorder=4) and box text in front (zorder=7)
+            ax1.plot(
+                [xc, xt],
+                [top_strip_y + 0.42, y_box],
+                color=arr_c,
+                linewidth=0.75,
+                alpha=0.85,
+                zorder=4,
+            )
+            ax1.text(
+                xt,
+                y_box,
                 lbl,
-                xy=(xc, top_strip_y + 0.42),
-                xytext=(xt, y_box),
                 ha="center",
                 va="bottom",
                 fontsize=7.3,
                 fontweight="bold",
                 color="#a04000" if is_wm else "#922b21",
                 bbox=dict(
-                    boxstyle="round,pad=0.18",
+                    boxstyle="round,pad=0.20",
                     facecolor="#fef5e7" if is_wm else "#ffffff",
                     edgecolor="#e67e22" if is_wm else "#c0392b",
                     lw=0.75,
                 ),
-                arrowprops=dict(arrowstyle="-", color="#d35400" if is_wm else "#c0392b", lw=0.7),
-                zorder=6,
+                zorder=7,
             )
 
-    y_top_lim = n_bands + (1.35 + used_spec_tiers * 1.25 if used_spec_tiers > 0 else 1.5)
+    y_top_lim = n_bands + (1.65 + used_spec_tiers * 1.95 if used_spec_tiers > 0 else 1.5)
     ax1.set_ylim(-0.5, y_top_lim)
     ax1.axhspan(n_bands - 0.5, y_top_lim, facecolor="#f8f9fa", edgecolor="none", zorder=1)
 

@@ -713,15 +713,17 @@ def find_rejected_clusters(
     cricket_8k_mask = non_alert & (ex[:, 21] >= 4.5) & (prom_8k >= 3.0)
 
     # 2. Evening 16-20 kHz ultrasonic events / Inverter PWM carrier (26-band logs only)
+    # Tightened to >=18 dB emergence and >=14 dB prominence over 10-12.5 kHz so daytime
+    # overflow basin / water spray (+12..13 dB @ 16 kHz) stays exclusively in the Water lane.
     if n_bands >= 26:
         ultra_ex = np.maximum(ex[:, 24], ex[:, 25])
         ultra_delta = np.maximum(delta_mat[:, 24], delta_mat[:, 25])
         ultra_l90 = np.maximum(l90_mat[:, 24], l90_mat[:, 25])
         ultra_mask = (
             non_alert
-            & (ultra_ex >= 12.0)
-            & (ultra_delta >= 8.0)
-            & ((ultra_l90 - hf_ref_l90) >= 10.0)
+            & (ultra_ex >= 18.0)
+            & (ultra_delta >= 10.0)
+            & ((ultra_l90 - hf_ref_l90) >= 14.0)
         )
     else:
         ultra_mask = np.zeros(len(df), dtype=bool)
@@ -734,9 +736,10 @@ def find_rejected_clusters(
         & ((core_peak_l90 - l90_mat[:, 20]) < 1.5)
     )
 
-    # 4. Low-frequency compressor / water pump / night A/C machinery (63-250 Hz dominant)
+    # 4. Low-frequency traffic / A/C / pump machinery (63-250 Hz dominant — true multi-label,
+    # allowed to co-occur with Water so late-night A/C shows alongside continuous overflow basin)
     lf_max_delta = np.max(delta_mat[:, 0:7], axis=1)
-    lf_mask = non_alert & (~water_mask) & (lf_max_delta >= 6.5) & (hf_ref_ex < 3.2)
+    lf_mask = non_alert & (lf_max_delta >= 6.5)
 
     clusters: List[RejectedCluster] = []
 
@@ -772,7 +775,7 @@ def find_rejected_clusters(
     if n_bands >= 26:
         extract(ultra_mask, "Evening 16–20 kHz Ultrasonic Events", slice(24, 26), min_len=3)
     extract(water_mask, "Broadband Water Spray / Fountain / Hose", slice(20, 24), min_len=2)
-    extract(lf_mask, "Low-Freq Compressor / Machinery (63–250 Hz)", slice(0, 7), min_len=5)
+    extract(lf_mask, "Low-Freq Traffic / A/C / Pump (63–250 Hz)", slice(0, 7), min_len=5)
     clusters.sort(key=lambda c: c.start_ts)
     return clusters
 
