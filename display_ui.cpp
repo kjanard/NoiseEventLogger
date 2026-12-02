@@ -502,7 +502,11 @@ void DisplayUi_Render(const DisplayUiState_t &state) {
   if (hf_alert) {
     fillRect(203, 28, 191, 16, COLOR_BLACK);
     char alert_hdr[32];
-    snprintf(alert_hdr, sizeof(alert_hdr), "! BURNER ALERT (%sHz) !", hf_band_lbl);
+    if (state.min.hf_mode == HF_MODE_WATER_MASKED) {
+      snprintf(alert_hdr, sizeof(alert_hdr), "! BURNER+WTR (%sHz) !", hf_band_lbl);
+    } else {
+      snprintf(alert_hdr, sizeof(alert_hdr), "! BURNER ALERT (%sHz) !", hf_band_lbl);
+    }
     drawText(209, 32, alert_hdr, COLOR_WHITE, 1);
   } else {
     drawHLine(203, 43, 191, COLOR_BLACK);

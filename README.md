@@ -8,13 +8,13 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 
 ---
 
-## Key Features (Phase 5 / `v0.5.1`)
+## Key Features (Phase 5 / `v0.5.2`)
 - **Privacy-by-Design (Zero Raw Audio Retention):** Raw PCM DMA and hop buffers live strictly in RAM and are zero-wiped (`memset(..., 0, ...)`) immediately after DSP/FFT processing. Audio is never saved or streamed.
 - **48 kHz Precision Acoustic Front-End:** `ES7210` dual-mic ADC in 4-slot TDM Master RX at `48,000 Hz` (`MCLK = 12.288 MHz`, `0 ppm` divider error on `PLL_F160M`), fixed manual PGA gain (`+33.0 dB` via `ES7210_MIC_GAIN_DB` / `REG 0x43..0x46 = 0x1B`), AGC and automute disabled.
 - **Real-Time Core 1 DSP (`esp-dsp` + Time-Domain IEC 61672-1):**
   - `4096`-pt Hann-windowed FFT (`hop = 3000`, `16 frames/s`, $\Delta f = 11.71875\text{ Hz}$) into **26 IEC 61260 1/3-octave bands (`63 Hz – 20 kHz`)** with boot Parseval self-test (`1k`, `4k`, `16k`).
   - Time-domain 4-biquad DF2T **A-weighting** filter (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
-- **Automatic Gas Burner Nuisance Detector (`hf_alert`, `v0.4.1`):** Flags persistent `2 kHz – 5 kHz` (`3.15k`/`4k`) $L_{90}$ spectral hump emissions (`>= 5.0 dB` above gain-scaled floor, `>= 3.0 dB` above `10–12.5 kHz`, `>= 1.5 dB` above `6.3 kHz`, `3`-minute persistence) while rejecting `8 kHz` crickets, `16–20 kHz` ultrasonic insects, water spray, and compressors.
+- **Dual-Path Twin-Peak Gas Burner Detector (`hf_alert`, `v0.5.2` SSoT):** Detects persistent `2 kHz – 5 kHz` Twin-Peak (`2k + 4k` with `2.5k` dip and `5k` roll-off) emissions via **Path A (`clean`)** OR **Path B (`water_masked`, `hf_ref_ex <= 7.0 dB`)** with `3`-minute persistence (`1`-minute grace dip), recovering water-masked burners while achieving `0` false alarms on `8 kHz` crickets, `16–20 kHz` ultrasonic/Inverter PWM carriers, standalone overflow basins, and late-night A/C.
 - **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP, waking once every `24 h` to re-sync.
 - **Low-Battery SD Protection & Environmental Guard:** `SHTC3` (`0x70`) non-blocking ambient temperature/humidity telemetry (`temp_c`, `rh_pct`, NVS `CAL TEMP`), `KEY` (`GPIO 18`) live ground-truth `marker`, schema-safe 75-column daily CSV (`_p5.csv` with `cal_db`), and Deep Sleep protection when battery $\le 3350\text{ mV}$ for `3` consecutive minutes.
 
@@ -33,7 +33,7 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 
 ### Broadband & Alert Cards
 - **Left Card (`LIVE 1s`):** Shows `1s LAeq (dBA)` when calibrated (`LIVE 1s LAeq (dBA)`) or broadband `dBFS` when uncalibrated (`LIVE 1s LEQ (dBFS)`), plus `LAFmax`/`LZ` (calibrated) or `A-wt`/`Pk` (uncalibrated), `1m` running averages (`1m Avg: Warmup XX/60s` during the first minute), and an inverted **`OVL`** badge if ADC clipping occurs.
-- **Right Card (`1m L90 FLOOR` / `! BURNER ALERT (<band>Hz) !`):** Displays 1-minute stationary background floor (`la90` or `bb_l90`), dominant `2–5 kHz` hump above `10–12.5 kHz` & daily active alert minutes (`BRN(4k):+X.XdB Day:Xm`), plus second countdown `Sec:XX/60`, clip/queue counters (`Clp:X Q:X`), or **`OVL!`** / **`UR`** badges. When the burner detector triggers, the card header inverts to `! BURNER ALERT (...) !`.
+- **Right Card (`1m L90 FLOOR` / `! BURNER ALERT (<band>Hz) !` / `! BURNER+WTR (<band>Hz) !`):** Displays 1-minute stationary background floor (`la90` or `bb_l90`), dominant `2–5 kHz` hump above `10–12.5 kHz` & daily active alert minutes (`BRN(4k):+X.XdB Day:Xm`), plus second countdown `Sec:XX/60`, clip/queue counters (`Clp:X Q:X`), or **`OVL!`** / **`UR`** badges. When the Dual-Path detector triggers, the card header inverts to `! BURNER ALERT (...) !` (Path A Clean) or `! BURNER+WTR (...) !` (Path B Water-Masked).
 
 ### 26-Band Spectrum Graph (`63 Hz – 20 kHz`)
 - `G:+33dB`: Configured fixed `ES7210` mic PGA gain (`ES7210_MIC_GAIN_DB`).
@@ -88,7 +88,7 @@ No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrat
 - **75 CSV Columns (`1`-minute cadence):**
   `ts,uptime_s,unit,cal_db,gain_db,marker,bb_leq,bb_l90,bb_peak,laeq,la90,laf_max,las_max,clips,overload,underrange,hf_alert,hf_band_hz,hf_prom_db,leq_63..leq_20k (26),l90_63..l90_20k (26),vbat_mv,rssi,temp_c,rh_pct`
 - **Serial & HTTP JSON (`HTTP_JSON_SLOT_SIZE = 1536`):**
-  Includes `"device_id"`, `"ts"`, `"uptime_s"`, `"unit"`, `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{leq,l90,peak,laeq,la90,laf_max,las_max,clips,ovl,ur}`, `"hf":{alert,band,prom_db,emerg_db,min_today}`, 26-element `"oct_leq"` / `"oct_l90"`, and `"sys":{vbat_mv,rssi,sd_ok,temp_c,rh_pct}`. When Wi-Fi is sleeping/off, `"rssi"` reports `-127`.
+  Includes `"device_id"`, `"ts"`, `"uptime_s"`, `"unit"`, `"cal_db"`, `"fs_hz":48000`, `"gain_db"`, `"marker"`, `"bb":{leq,l90,peak,laeq,la90,laf_max,las_max,clips,ovl,ur}`, `"hf":{alert,mode,band,prom_db,emerg_db,min_today}`, 26-element `"oct_leq"` / `"oct_l90"`, and `"sys":{vbat_mv,rssi,sd_ok,temp_c,rh_pct}`. When Wi-Fi is sleeping/off, `"rssi"` reports `-127`.
 
 ---
 
@@ -102,7 +102,8 @@ NoiseEventLogger/
 ├── TODO.md                 # IEC 61672 L1–L3 PTEC roadmap & outdoor enclosure backlog
 ├── requirements.txt        # Python packages for offline analyzer
 ├── tools/
-│   └── analyze_noise_log.py# Daily spectrogram & nuisance evidence report generator
+│   ├── acoustic_classifier.py  # ML-ready Dual-Path Twin-Peak Classification Core & Placement QA (SSoT)
+│   └── analyze_noise_log.py    # Dual-Output executive/spectrogram PNG & evidence report generator
 ├── NoiseEventLogger.ino    # Boot sequence, dual-core FreeRTOS orchestration
 ├── config.h                # 48 kHz DSP constants, 26 bands, HF detector & battery thresholds
 ├── board_pins.h            # Verified Waveshare ESP32-S3-RLCD-4.2 pinout
@@ -132,35 +133,40 @@ NoiseEventLogger/
 
 ---
 
-## Python Evidence Analyzer ([tools/analyze_noise_log.py](tools/analyze_noise_log.py))
+## Python Dual-Output Evidence Analyzer ([tools/analyze_noise_log.py](tools/analyze_noise_log.py))
 
-Works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (scaling anechoic floor by `gain_db` + `cal_db`, plotting `marker` intervals, and adding a 4th SHTC3 Temp/Dew/RH panel when present):
+Powered by the decoupled ML-ready Classification Core ([tools/acoustic_classifier.py](tools/acoustic_classifier.py)), works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (auto-trimming indoor charging prefixes by default, locking auto Quiet Baseline to the outdoor session, flagging `high_local_hf_masking` Placement QA, and matching `EP-01..` episode IDs across both PNGs and reports):
 
 Rows without valid timestamps are ignored; if no valid timestamp remains, the analyzer exits with a clear error.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-12-01.csv --evening-check 18:30 --gap-bridge 3
+.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-12-02.csv --evening-check 18:30
+# Optional: keep indoor charging segment in charts (baseline remains outdoor-only)
+.\.venv\Scripts\python.exe tools\analyze_noise_log.py logs\2026-12-02.csv --include-indoor --evening-check 18:30
 ```
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `csv_path` | *(required)* | Path to daily CSV log file (`YYYY-MM-DD.csv`, `_p4.csv`, or `_p5.csv`). |
 | `--out-dir` | `reports/<date>` | Output folder for generated evidence artifacts. |
+| `--outdoor-only` | Auto (`True` when shift detected) | Explicitly trim leading indoor charging segment before outdoor deployment. |
+| `--include-indoor` / `--full-day` | `False` | Keep leading indoor segment in charts/report instead of auto-trimming (baseline stays outdoor-only). |
 | `--start` | Full file start | Optional window start (`HH:MM`). |
 | `--end` | Full file end | Optional window end (`HH:MM`). |
-| `--baseline` | Auto quietest window | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots. |
+| `--baseline` | Auto outdoor quietest 30m | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots. |
 | `--gap-bridge` | `3` | Maximum gap (minutes) bridged inside one continuous HF episode. |
 | `--cal-offset` | `None` | Optional global calibration offset (dB) for legacy `dBSPL` CSVs lacking `cal_db`. |
 | `--band-offsets` | `None` | Optional per-band `CAL BAND` trims (e.g. `3.15k:-1.0,4k:0.5`) to match firmware raw-floor emergence. |
 | `--use-device-alert` | `False` | Use on-device `hf_alert`/`hf_band_hz`/`hf_prom_db` columns instead of recomputing. |
-| `--evening-check` | `None` | Optional `HH:MM` cutoff (e.g. `19:00`) to print evening/nighttime false-positive alert count. |
+| `--evening-check` | `None` | Optional `HH:MM` cutoff (e.g. `18:30`) to print evening/nighttime false-positive alert count. |
 
 Generated outputs under `reports/<date>/`:
-- `<date>_evidence_spectrogram.png`: 3-panel spectrogram (or 4-panel with `SHTC3` Temp/Dew/RH timeline for Phase 5 logs).
-- `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, detected episodes, environmental dew-point checks, and rejected non-target clusters.
-- `<date>_hf_episodes.csv`: Per-episode timestamps, dominant band, max emergence, prominence, and `delta_la90_dba`.
+- `<date>_executive_summary.png`: Stakeholder-ready summary with 4 KPI cards (Clean vs Water-Masked minutes, peak emergence, filtered ambient minutes, hardware & Placement QA), 6-lane Event Swimlane Gantt with non-overlapping `EP-01..` callouts, and 0 dB-referenced 5-minute rolling median trend.
+- `<date>_evidence_spectrogram.png`: Technical appendix with gain-aware `L90` spectrogram (`[-88, -65] dBFS` @ `+33 dB`), `Delta L90` (`[-5, +12] dB`) + Red/Orange `hf_alert` top strip & `EP-01..` callouts, cyan `2–5 kHz` framing, and bottom `SHTC3` Temp/Dew/RH panel (Phase 5).
+- `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, Dual-Path detector breakdown (`clean` vs `water_masked`), Placement QA (`high_local_hf_masking`), environmental dew-point checks, and merged rejected non-target clusters.
+- `<date>_hf_episodes.csv`: Per-episode timestamps, `detect_mode` (`clean`/`water_masked`/`mixed`), dominant band, max emergence, prominence, and `delta_la90_dba`.
 
 ---
 

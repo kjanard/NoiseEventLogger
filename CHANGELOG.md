@@ -12,6 +12,31 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 
 ---
 
+## [0.5.2] - 2026-12-03 (Dual-Path Twin-Peak Detector, Placement QA & Dual-Output Reports)
+
+### Added
+- **Dual-Path Twin-Peak Gas Burner Detector (`config.h`, `dsp_octave.h/.cpp`, `display_ui.cpp`, `tools/acoustic_classifier.py`):**
+  - Upgraded both on-device firmware and offline analyzer using a single shared set of `19` SSoT constants (`Path A OR Path B` before `3`-minute persistence and `1`-minute grace dip when `core_peak_ex >= 5.0 dB`):
+    - **Path A (`clean`):** Retains `core_peak_ex >= 5.0`, `ex_4k >= 4.5`, `hump_vs_hf >= 3.0`, `hump_vs_6k3 >= 1.5`, `hf_ref_ex <= 4.0 dB` and adds Twin-Peak shape gates `ex_2k >= 4.0 dB`, `l90_4k - l90_2k5 >= 0.0 dB`, and `l90_4k - l90_5k >= 1.0 dB` to reject short morning spikes and late-night A/C.
+    - **Path B (`water_masked`):** Recovers gas-burner emissions masked by nearby fountains/overflow basins via `ex_4k >= 5.0`, `ex_2k >= 4.5`, `l90_2k - l90_2k5 >= 1.8`, `l90_4k - l90_2k5 >= 2.0`, `l90_4k - l90_5k >= 0.8`, `hump_vs_hf >= 0.5`, and `hf_ref_ex <= 7.0 dB`.
+  - Added `HfDetectMode_t` (`HF_MODE_NONE`, `HF_MODE_CLEAN`, `HF_MODE_WATER_MASKED`) to `MinuteReport_t`, exposed `"mode":"clean"|"water_masked"|"none"` inside JSON `"hf":{...}`, and displayed `! BURNER+WTR (<band>Hz) !` on the `ST7305` RLCD when Path B triggers (75-column SD CSV schema unchanged for 100% backward compatibility).
+- **ML-Ready Modular Classification Core (`tools/acoustic_classifier.py`):**
+  - Extracted signal classification (`AcousticClassifier` interface + `RuleBasedTwinPeakClassifier`), indoor/outdoor regime detection, quiet-baseline selection, episode clustering (`EP-01..`), confounder rejection, and Placement QA out of `tools/analyze_noise_log.py` so future ML models can be swapped in cleanly.
+- **Auto Indoor-to-Outdoor Trimming & Placement QA (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`):**
+  - `detect_outdoor_session()` automatically detects indoor charging prefixes (reboot + `bb_l90`/`100 Hz`/`RH` step + `vbat_mv` charge→discharge transition), trims indoor segments by default (with `--include-indoor` / `--full-day` to inspect the full day), and always locks auto Quiet Baseline selection to the outdoor session.
+  - Added `high_local_hf_masking` Placement QA detection (`hf_ref_ex > 4.5 dB` or `ex_6k3 > 8.0 dB` non-target runs `>= 10 min`), surfaced in KPI Card #4, an amber QA banner on `_executive_summary.png`, and `_evidence_report.md`.
+- **Dual-Output Stakeholder & Technical PNGs (`tools/analyze_noise_log.py`):**
+  - `<date>_executive_summary.png`: 4 KPI cards (Clean vs Water-Masked minutes, max emergence, unique filtered non-target minutes, hardware & Placement QA), 6-lane Swimlane Gantt separating dark-red Clean vs orange Water-Masked targets from 4 ambient lanes with non-overlapping `EP-01..` callouts, and 0 dB-referenced 5-min rolling median trend.
+  - `<date>_evidence_spectrogram.png`: Fixed gain-aware `L90` contrast (`[-88, -65] dBFS` @ `+33 dB`), `Delta L90` (`[-5, +12] dB`) with Red/Orange `hf_alert` top strip & matching `EP-01..` callouts, cyan `2–5 kHz` target frame on both spectrograms, 1-hour X-axis ticks, and full-height bottom `SHTC3` panel.
+  - Added `detect_mode` column (`clean`/`water_masked`/`mixed`) to `<date>_hf_episodes.csv` and merged nearby same-category rejected clusters (`<= 20 min` gap, never bridging across active `water_masked` episodes).
+
+### Verified (Empirical Regression on Outdoor Ground-Truth Logs)
+- `2026-11-29.csv`: Morning `07:00–08:50` = `82m`, repeat `10:42–11:00` = `17m`, total `110m` (`108c/2w`), evening `>= 18:42` = `0` alerts.
+- `2026-12-01.csv`: Morning `08:07–09:44` = `76m`, recovered noon water-masked `11:29–14:29` = `147m` (up from `10m`), `15:40–17:25` = `0m`, evening `>= 18:00` = `0` alerts.
+- `2026-12-02.csv` (Negative Control: indoor Inverter A/C `00:00–06:09` + 797m overflow basin `09:43–23:00`): Auto-trimmed `370m` indoor prefix, **`0` alerts all day** (default & `--include-indoor`), Placement QA flagged `868m` (`86.0%`) Local HF Masking.
+
+---
+
 ## [0.5.1] - 2026-12-01 (Phase 5 Audit & Hardening Pass)
 
 ### Fixed

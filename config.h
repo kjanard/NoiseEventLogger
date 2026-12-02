@@ -49,25 +49,43 @@ static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f; // Within 1.5 dB of floor
 static constexpr uint8_t OCTAVE_BAND_COUNT = 26;
 static constexpr uint8_t SECONDS_PER_MINUTE = 60;
 
-// --- 2 kHz - 5 kHz Gas Burner Nuisance Detector (v0.4.1 Empirical Hump Gate)
-// --- Evaluates 1-minute raw L90 in 3.15k/4k against the gain-scaled floor and
-// compares against 6.3 kHz and avg(10k, 12.5k) to reject 8 kHz crickets,
-// 16-20 kHz ultrasonic insects, broadband water spray, and AC/pump machinery.
-// Uses multi-minute L90 persistence (no Leq-L90 gate that drops daytime
-// traffic).
+// --- 2 kHz - 5 kHz Dual-Path Twin-Peak Gas Burner Detector (v0.5.2 SSoT) ---
+// Single Source of Truth shared with tools/analyze_noise_log.py.
+// Evaluates 1-minute raw L90 using the Twin-Peak (2 kHz + 4 kHz with 2.5 kHz
+// dip and 5 kHz roll-off) signature via Path A (Clean) OR Path B (Water-Masked)
+// before multi-minute L90 persistence. Rejects 8 kHz crickets, 16-20 kHz
+// ultrasonic insects, standalone fountain/overflow basin, and late-night A/C.
+
+// Path A: Clean Gas Burner (burner_clean)
 static constexpr float BURNER_MIN_EMERG_DB =
     5.0f; // max(ex_3k15, ex_4k) >= 5.0 dB
-static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f; // ex_4k >= 4.5 dB
+static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f;   // ex_4k >= 4.5 dB
+static constexpr float BURNER_MIN_2K_EMERG_DB = 4.0f;   // ex_2k >= 4.0 dB
+static constexpr float BURNER_MIN_DIP_4K_2K5_DB = 0.0f; // l90_4k - l90_2k5 >= 0.0 dB
+static constexpr float BURNER_MIN_ROLL_4K_5K_DB = 1.0f; // l90_4k - l90_5k >= 1.0 dB
 static constexpr float BURNER_MIN_HUMP_HF_DB =
     3.0f; // max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
 static constexpr float BURNER_MIN_HUMP_6K3_DB =
     1.5f; // max(3k15, 4k) - 6k3 >= 1.5 dB
 static constexpr float BURNER_MAX_HF_SPRAY_EX_DB =
     4.0f; // avg(ex_10k, ex_12k5) <= 4.0 dB
+
+// Path B: Water-Masked Gas Burner (burner_water_masked — burner + fountain overlap)
+static constexpr float BURNER_WM_MIN_4K_EMERG_DB = 5.0f;   // ex_4k >= 5.0 dB
+static constexpr float BURNER_WM_MIN_2K_EMERG_DB = 4.5f;   // ex_2k >= 4.5 dB
+static constexpr float BURNER_WM_MIN_DIP_2K_2K5_DB = 1.8f; // l90_2k - l90_2k5 >= 1.8 dB
+static constexpr float BURNER_WM_MIN_DIP_4K_2K5_DB = 2.0f; // l90_4k - l90_2k5 >= 2.0 dB
+static constexpr float BURNER_WM_MIN_ROLL_4K_5K_DB = 0.8f; // l90_4k - l90_5k >= 0.8 dB
+static constexpr float BURNER_WM_MIN_HUMP_HF_DB = 0.5f;    // max(3k15, 4k) - avg(10k, 12k5) >= 0.5 dB
+static constexpr float BURNER_WM_MAX_HF_REF_EX_DB = 7.0f;  // avg(ex_10k, ex_12k5) <= 7.0 dB
+
+// Multi-minute L90 persistence & Local HF Masking QA thresholds
 static constexpr uint8_t BURNER_MIN_CONSEC_MINS =
     3U; // Consecutive candidate mins to alert
 static constexpr uint8_t BURNER_GRACE_DIP_MINS =
-    1U; // Max 1-min masked dip while core peak >= 5 dB
+    1U; // Max 1-min masked dip while core peak >= 5.0 dB
+static constexpr float MASKING_HF_REF_EX_DB = 4.5f; // Placement QA: hf_ref_ex > 4.5 dB
+static constexpr float MASKING_6K3_EX_DB = 8.0f;    // Placement QA: ex_6k3 > 8.0 dB
 
 // Compile-time Phase 2/4 diagnostics
 #define RUN_DSP_SELF_TEST 1

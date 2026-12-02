@@ -42,6 +42,12 @@ typedef struct {
   uint32_t free_internal_sram;
 } SecondReport_t;
 
+typedef enum : uint8_t {
+  HF_MODE_NONE         = 0,
+  HF_MODE_CLEAN        = 1,
+  HF_MODE_WATER_MASKED = 2,
+} HfDetectMode_t;
+
 typedef struct {
   int64_t  epoch_s;   // Unix timestamp stamped when the 60s window closes
   uint32_t uptime_s;
@@ -57,10 +63,11 @@ typedef struct {
   uint32_t clips;
   bool     overload;
   bool     underrange;
-  bool     hf_alert;
-  uint8_t  hf_peak_band;
-  float    hf_prom_db;
-  float    hf_emerg_db;
+  bool           hf_alert;
+  HfDetectMode_t hf_mode;
+  uint8_t        hf_peak_band;
+  float          hf_prom_db;
+  float          hf_emerg_db;
   float    oct_leq[OCTAVE_BAND_COUNT];
   float    oct_l90[OCTAVE_BAND_COUNT];
 } MinuteReport_t;

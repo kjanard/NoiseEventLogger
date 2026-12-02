@@ -25,6 +25,7 @@ constexpr float   THEORETICAL_SINE_DB = -3.0103f;
 constexpr float   SELF_TEST_TOL_DB    = 0.5f;
 constexpr uint8_t BAND_IDX_1K         = 12;
 constexpr uint8_t BAND_IDX_2K         = 15;
+constexpr uint8_t BAND_IDX_2K5        = 16;
 constexpr uint8_t BAND_IDX_3K15       = 17;
 constexpr uint8_t BAND_IDX_4K         = 18;
 constexpr uint8_t BAND_IDX_5K         = 19;
@@ -102,9 +103,10 @@ float    s_min_laf_max_pow = 0.0f;
 float    s_min_las_max_pow = 0.0f;
 uint32_t s_min_clips       = 0;
 
-uint8_t  s_burner_consec_mins = 0;
-uint8_t  s_burner_grace_used  = 0;
-bool     s_burner_alert_state = false;
+uint8_t        s_burner_consec_mins = 0;
+uint8_t        s_burner_grace_used  = 0;
+bool           s_burner_alert_state = false;
+HfDetectMode_t s_burner_last_mode   = HF_MODE_NONE;
 
 inline float powerToDb(float power, float offset_db) {
   const float clamped = (power > DBFS_POWER_EPSILON) ? power : DBFS_POWER_EPSILON;
@@ -165,6 +167,7 @@ void computeMinuteStats(const float raw_values[SECONDS_PER_MINUTE],
 void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                         const float raw_l90[OCTAVE_BAND_COUNT],
                         bool *out_alert,
+                        HfDetectMode_t *out_mode,
                         uint8_t *out_peak_band,
                         float *out_prom_db,
                         float *out_emerg_db) {
@@ -179,37 +182,57 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
     ex[b]      = raw_l90[b] - AnechoicOctL90Dbfs(b);
   }
 
-  // Core burner hump metrics (3.15k/4k vs 6.3k and avg(10k, 12.5k)); excludes 8k/16k/20k
+  // Dual-Path Twin-Peak metrics (2 kHz + 4 kHz with 2.5 kHz dip and 5 kHz roll-off)
   const float core_peak_l90 = fmaxf(l90_eff[BAND_IDX_3K15], l90_eff[BAND_IDX_4K]);
   const float core_peak_ex  = fmaxf(ex[BAND_IDX_3K15], ex[BAND_IDX_4K]);
   const float hf_ref_l90    = 0.5f * (l90_eff[BAND_IDX_10K] + l90_eff[BAND_IDX_12K5]);
   const float hf_ref_ex     = 0.5f * (ex[BAND_IDX_10K] + ex[BAND_IDX_12K5]);
   const float hump_vs_hf    = core_peak_l90 - hf_ref_l90;
   const float hump_vs_6k3   = core_peak_l90 - l90_eff[BAND_IDX_6K3];
+  const float dip_4k_2k5    = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_2K5];
+  const float dip_2k_2k5    = l90_eff[BAND_IDX_2K] - l90_eff[BAND_IDX_2K5];
+  const float roll_4k_5k    = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_5K];
 
-  const bool raw_burner_hit = (core_peak_ex >= BURNER_MIN_EMERG_DB) &&
-                              (ex[BAND_IDX_4K] >= BURNER_MIN_4K_EMERG_DB) &&
-                              (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB) &&
-                              (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB) &&
-                              (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB);
+  // Path A: Clean Gas Burner (burner_clean)
+  const bool raw_burner_clean = (core_peak_ex >= BURNER_MIN_EMERG_DB) &&
+                                (ex[BAND_IDX_4K] >= BURNER_MIN_4K_EMERG_DB) &&
+                                (ex[BAND_IDX_2K] >= BURNER_MIN_2K_EMERG_DB) &&
+                                (dip_4k_2k5 >= BURNER_MIN_DIP_4K_2K5_DB) &&
+                                (roll_4k_5k >= BURNER_MIN_ROLL_4K_5K_DB) &&
+                                (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB) &&
+                                (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB) &&
+                                (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB);
+
+  // Path B: Water-Masked Gas Burner (burner_water_masked — burner + fountain overlap)
+  const bool raw_burner_wm = (ex[BAND_IDX_4K] >= BURNER_WM_MIN_4K_EMERG_DB) &&
+                             (ex[BAND_IDX_2K] >= BURNER_WM_MIN_2K_EMERG_DB) &&
+                             (dip_2k_2k5 >= BURNER_WM_MIN_DIP_2K_2K5_DB) &&
+                             (dip_4k_2k5 >= BURNER_WM_MIN_DIP_4K_2K5_DB) &&
+                             (roll_4k_5k >= BURNER_WM_MIN_ROLL_4K_5K_DB) &&
+                             (hump_vs_hf >= BURNER_WM_MIN_HUMP_HF_DB) &&
+                             (hf_ref_ex <= BURNER_WM_MAX_HF_REF_EX_DB);
+
+  const bool raw_burner_hit = raw_burner_clean || raw_burner_wm;
 
   if (raw_burner_hit) {
     if (s_burner_consec_mins < 255U) {
       s_burner_consec_mins++;
     }
     s_burner_grace_used = 0;
+    s_burner_last_mode  = raw_burner_clean ? HF_MODE_CLEAN : HF_MODE_WATER_MASKED;
     if (s_burner_consec_mins >= BURNER_MIN_CONSEC_MINS) {
       s_burner_alert_state = true;
     }
   } else if (s_burner_alert_state &&
              s_burner_grace_used < BURNER_GRACE_DIP_MINS &&
              core_peak_ex >= BURNER_MIN_EMERG_DB) {
-    // Allow 1-minute transient bird/vehicle mask in 6.3k/10-12.5k while burner energy stays elevated
+    // Allow 1-minute transient bird/vehicle mask while burner energy stays elevated
     s_burner_grace_used++;
   } else {
     s_burner_alert_state = false;
     s_burner_consec_mins = 0;
     s_burner_grace_used  = 0;
+    s_burner_last_mode   = HF_MODE_NONE;
   }
 
   // Dominant band among 2k, 3.15k, 4k, 5k (highest emergence above hardware floor)
@@ -225,6 +248,7 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
   }
 
   *out_alert     = s_burner_alert_state;
+  *out_mode      = s_burner_alert_state ? s_burner_last_mode : HF_MODE_NONE;
   *out_peak_band = dom_band;
   *out_prom_db   = hump_vs_hf;
   *out_emerg_db  = core_peak_ex;
@@ -399,6 +423,7 @@ void DspOctave_ResetState() {
   s_burner_consec_mins = 0;
   s_burner_grace_used  = 0;
   s_burner_alert_state = false;
+  s_burner_last_mode   = HF_MODE_NONE;
 }
 
 bool DspOctave_RunSelfTest(OctaveSelfTestResult_t *out_result) {
@@ -673,6 +698,7 @@ bool DspOctave_PushHopSamples(const int16_t *hop_pcm,
         evaluateHfNuisance(raw_oct_leq,
                            raw_oct_l90,
                            &out_min->hf_alert,
+                           &out_min->hf_mode,
                            &out_min->hf_peak_band,
                            &out_min->hf_prom_db,
                            &out_min->hf_emerg_db);
@@ -726,6 +752,9 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
   const float gain_db  = (sys_info != nullptr) ? sys_info->gain_db : ES7210_MIC_GAIN_DB;
   const unsigned mark  = (sys_info != nullptr && sys_info->marker) ? 1U : 0U;
   const char *hf_band  = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
+  const char *hf_mode  = (rec.hf_mode == HF_MODE_CLEAN)        ? "clean"
+                       : (rec.hf_mode == HF_MODE_WATER_MASKED) ? "water_masked"
+                                                               : "none";
   const uint32_t hf_day = (sys_info != nullptr) ? sys_info->hf_events_today : 0UL;
   size_t pos = 0;
 
@@ -762,7 +791,7 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
                  "\"bb\":{\"leq\":%.1f,\"l90\":%.1f,\"peak\":%.1f,"
                  "\"laeq\":%.1f,\"la90\":%.1f,\"laf_max\":%.1f,\"las_max\":%.1f,"
                  "\"clips\":%lu,\"ovl\":%s,\"ur\":%s},"
-                 "\"hf\":{\"alert\":%s,\"band\":\"%s\",\"prom_db\":%.1f,\"emerg_db\":%.1f,\"min_today\":%lu},"
+                 "\"hf\":{\"alert\":%s,\"mode\":\"%s\",\"band\":\"%s\",\"prom_db\":%.1f,\"emerg_db\":%.1f,\"min_today\":%lu},"
                  "\"oct_leq\":[",
                  rec.bb_leq,
                  rec.bb_l90,
@@ -775,6 +804,7 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
                  rec.overload ? "true" : "false",
                  rec.underrange ? "true" : "false",
                  rec.hf_alert ? "true" : "false",
+                 hf_mode,
                  hf_band,
                  rec.hf_prom_db,
                  rec.hf_emerg_db,

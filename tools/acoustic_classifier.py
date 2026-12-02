@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+"""
+NoiseEventLogger — Modular Acoustic Classification Core (SSoT v0.5.2)
+
+Decouples acoustic signal classification, indoor/outdoor regime detection,
+quiet-baseline selection, episode clustering, confounder rejection, and
+Placement QA (Local HF Masking) from plotting/reporting so a future ML model
+(e.g., scikit-learn / ONNX / TFLite) can plug in cleanly via `AcousticClassifier`.
+
+All detector constants are mirrored verbatim from firmware `config.h` (SSoT).
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+BAND_SUFFIXES_26 = [
+    "63", "80", "100", "125", "160", "200", "250", "315",
+    "400", "500", "630", "800", "1k", "1k25", "1k6", "2k",
+    "2k5", "3k15", "4k", "5k", "6k3", "8k", "10k", "12k5",
+    "16k", "20k",
+]
+
+BAND_DISPLAY_LABELS_26 = [
+    "63", "80", "100", "125", "160", "200", "250", "315",
+    "400", "500", "630", "800", "1k", "1.25k", "1.6k", "2k",
+    "2.5k", "3.15k", "4k", "5k", "6.3k", "8k", "10k", "12.5k",
+    "16k", "20k",
+]
+
+# Phase 3 historical anechoic self-noise baseline (32 kHz, +24.0 dB PGA, 24 bands)
+ANECHOIC_FLOOR_DBFS_24_G24 = np.array([
+    -94.2, -92.3, -92.8, -93.7, -92.3, -92.8, -93.2, -92.8,
+    -93.6, -94.2, -94.2, -94.5, -95.0, -95.2, -95.5, -95.9,
+    -95.8, -96.0, -96.0, -95.8, -95.6, -95.2, -94.7, -93.9,
+], dtype=float)
+
+# Phase 4 verified anechoic self-noise baseline (48 kHz, +33.0 dB PGA, 26 bands)
+ANECHOIC_FLOOR_DBFS_26_G33 = np.array([
+    -87.0, -83.6, -84.1, -85.0, -82.6, -84.1, -85.2, -84.0,
+    -84.8, -85.6, -85.2, -85.8, -86.4, -86.6, -86.8, -87.1,
+    -87.3, -87.3, -87.4, -87.3, -87.0, -86.8, -86.3, -85.5,
+    -82.9, -84.3,
+], dtype=float)
+
+# Standard IEC 61672-1 A-weighting gains (dB) at nominal 1/3-octave centers
+IEC_A_WEIGHT_DB_26 = np.array([
+    -26.2, -22.5, -19.1, -16.1, -13.4, -10.9, -8.6, -6.6,
+    -4.8,  -3.2,  -1.9,  -0.8,   0.0,   0.6,   1.0,  1.2,
+     1.3,   1.2,   1.0,   0.5,  -0.1,  -1.1,  -2.5, -4.3,
+    -6.6,  -9.3,
+], dtype=float)
+
+# Dual-Path Twin-Peak Gas Burner Detector Constants (SSoT aligned with config.h v0.5.2)
+# Path A: Clean Gas Burner (burner_clean)
+BURNER_MIN_EMERG_DB = 5.0           # max(ex_3k15, ex_4k) >= 5.0 dB
+BURNER_MIN_4K_EMERG_DB = 4.5        # ex_4k >= 4.5 dB
+BURNER_MIN_2K_EMERG_DB = 4.0        # ex_2k >= 4.0 dB
+BURNER_MIN_DIP_4K_2K5_DB = 0.0      # l90_4k - l90_2k5 >= 0.0 dB
+BURNER_MIN_ROLL_4K_5K_DB = 1.0      # l90_4k - l90_5k >= 1.0 dB
+BURNER_MIN_HUMP_HF_DB = 3.0         # max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
+BURNER_MIN_HUMP_6K3_DB = 1.5        # max(3k15, 4k) - 6k3 >= 1.5 dB
+BURNER_MAX_HF_SPRAY_EX_DB = 4.0     # avg(ex_10k, ex_12k5) <= 4.0 dB
+
+# Path B: Water-Masked Gas Burner (burner_water_masked — burner + fountain overlap)
+BURNER_WM_MIN_4K_EMERG_DB = 5.0     # ex_4k >= 5.0 dB
+BURNER_WM_MIN_2K_EMERG_DB = 4.5     # ex_2k >= 4.5 dB
+BURNER_WM_MIN_DIP_2K_2K5_DB = 1.8   # l90_2k - l90_2k5 >= 1.8 dB
+BURNER_WM_MIN_DIP_4K_2K5_DB = 2.0   # l90_4k - l90_2k5 >= 2.0 dB
+BURNER_WM_MIN_ROLL_4K_5K_DB = 0.8   # l90_4k - l90_5k >= 0.8 dB
+BURNER_WM_MIN_HUMP_HF_DB = 0.5      # max(3k15, 4k) - avg(10k, 12k5) >= 0.5 dB
+BURNER_WM_MAX_HF_REF_EX_DB = 7.0    # avg(ex_10k, ex_12k5) <= 7.0 dB
+
+# Multi-minute L90 persistence & Local HF Masking Placement QA thresholds
+BURNER_MIN_CONSEC_MINS = 3          # Consecutive candidate mins before asserting alert
+BURNER_GRACE_DIP_MINS = 1           # 1-minute transient dip allowed while core_peak_ex >= 5.0
+MASKING_HF_REF_EX_DB = 4.5          # Non-alert hf_ref_ex > 4.5 dB -> local HF masking
+MASKING_6K3_EX_DB = 8.0             # Non-alert ex_6k3 > 8.0 dB -> local HF masking
+MASKING_MIN_CONSEC_MINS = 10        # Continuous masking run threshold for QA warning
+TARGET_BAND_INDICES = (15, 17, 18, 19)  # 2k, 3.15k, 4k, 5k
+
+EPISODE_COLUMNS = [
+    "episode_id",
+    "start_ts",
+    "end_ts",
+    "span_min",
+    "active_min",
+    "detect_mode",
+    "dominant_band_hz",
+    "max_l90",
+    "mean_l90",
+    "max_delta_quiet_db",
+    "max_prom_db",
+    "mean_crest_db",
+    "delta_la90_dba",
+]
+
+
+@dataclass
+class HfEpisode:
+    episode_id: int
+    start_ts: pd.Timestamp
+    end_ts: pd.Timestamp
+    span_min: int
+    active_min: int
+    detect_mode: str
+    clean_min: int
+    water_masked_min: int
+    dominant_band: str
+    max_l90: float
+    mean_l90: float
+    max_delta_quiet_db: float
+    max_prom_db: float
+    mean_crest_db: float
+    delta_la90_dba: float
+
+    @property
+    def code(self) -> str:
+        return f"EP-{self.episode_id:02d}"
+
+
+@dataclass
+class RejectedCluster:
+    category: str
+    start_ts: pd.Timestamp
+    end_ts: pd.Timestamp
+    minutes: int
+    peak_band: str
+    max_delta_quiet_db: float
+    median_prom_db: float
+    median_crest_db: float
+    sub_count: int = 1
+
+
+@dataclass
+class OutdoorRegimeInfo:
+    detected: bool
+    start_idx: int
+    start_ts: pd.Timestamp
+    indoor_mins: int
+    reason: str
+    applied_filter: bool = False
+
+
+@dataclass
+class LocalMaskingInfo:
+    total_mins: int
+    continuous_mins: int
+    pct_window: float
+    longest_run_min: int
+    longest_window: str
+    warn: bool
+    windows: List[Tuple[str, int]] = field(default_factory=list)
+
+
+def compute_spectral_a_weighted(bands_db: np.ndarray, num_bands: int) -> np.ndarray:
+    """Synthesize broadband A-weighted level from 1/3-octave bands (for Phase 3 logs)."""
+    weighted = bands_db[:, :num_bands] + IEC_A_WEIGHT_DB_26[:num_bands]
+    lin = np.power(10.0, weighted / 10.0)
+    return 10.0 * np.log10(np.maximum(np.sum(lin, axis=1), 1e-12))
+
+
+def compute_dew_point_c(temp_c: np.ndarray, rh_pct: np.ndarray) -> np.ndarray:
+    """Compute Magnus dew-point temperature (°C) from ambient Temp (°C) and RH (%)."""
+    valid = np.isfinite(temp_c) & np.isfinite(rh_pct) & (rh_pct >= 0.0) & (temp_c > -200.0)
+    dew = np.full_like(temp_c, np.nan, dtype=float)
+    if valid.any():
+        t_v = temp_c[valid]
+        rh_v = np.clip(rh_pct[valid], 1.0, 100.0)
+        gamma = ((17.62 * t_v) / (243.12 + t_v)) + np.log(rh_v / 100.0)
+        dew[valid] = (243.12 * gamma) / (17.62 - gamma)
+    return dew
+
+
+def extract_valid_env(df: pd.DataFrame) -> Tuple[bool, np.ndarray, np.ndarray, np.ndarray]:
+    """Extract numeric Temp (°C), RH (%), and Dew Point (°C) vectors if present."""
+    if "temp_c" not in df.columns or "rh_pct" not in df.columns:
+        nan_vec = np.full(len(df), np.nan, dtype=float)
+        return False, nan_vec, nan_vec, nan_vec
+    temp_v = pd.to_numeric(df["temp_c"], errors="coerce").to_numpy(dtype=float)
+    rh_v = pd.to_numeric(df["rh_pct"], errors="coerce").to_numpy(dtype=float)
+    valid = np.isfinite(temp_v) & np.isfinite(rh_v) & (rh_v >= 0.0) & (temp_v > -200.0)
+    if not valid.any():
+        return False, temp_v, rh_v, np.full(len(df), np.nan, dtype=float)
+    dew_v = compute_dew_point_c(temp_v, rh_v)
+    return True, temp_v, rh_v, dew_v
+
+
+def parse_band_offsets(
+    spec: Optional[str],
+    suffixes: List[str],
+    labels: List[str],
+) -> np.ndarray:
+    """Parse optional '--band-offsets' (e.g. '3.15k:-1.0,4k:0.5' or '17:-1.0') into per-band dB array."""
+    offsets = np.zeros(len(suffixes), dtype=float)
+    if not spec:
+        return offsets
+    name_to_i = {s.lower(): i for i, s in enumerate(suffixes)}
+    for i, lbl in enumerate(labels):
+        name_to_i[lbl.lower()] = i
+    for raw_item in spec.split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise ValueError(f"Invalid --band-offsets entry '{item}', expected <band>:<dB>")
+        key, val_s = item.split(":", 1)
+        key = key.strip().lower()
+        val = float(val_s.strip())
+        if key in name_to_i:
+            idx = name_to_i[key]
+        else:
+            try:
+                idx = int(key)
+            except ValueError as exc:
+                raise ValueError(f"Unknown band '{key}' in --band-offsets") from exc
+            if idx < 0 or idx >= len(suffixes):
+                raise ValueError(f"Band index {idx} out of range 0..{len(suffixes) - 1}")
+        offsets[idx] = val
+    return offsets
+
+
+class AcousticClassifier(ABC):
+    """Abstract interface for per-minute acoustic classifiers (rule-based or future ML)."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def predict_minutes(
+        self,
+        l90_mat: np.ndarray,
+        leq_mat: np.ndarray,
+        floor_mat: np.ndarray,
+        suffixes: List[str],
+        ts_dt: Optional[pd.Series] = None,
+        band_offsets: Optional[np.ndarray] = None,
+    ) -> pd.DataFrame:
+        """Return per-minute classification DataFrame with hf_alert, detect_mode, and spectral metrics."""
+
+
+class RuleBasedTwinPeakClassifier(AcousticClassifier):
+    """Empirical Dual-Path Twin-Peak Gas Burner Detector (SSoT v0.5.2, matches config.h)."""
+
+    name: str = "dual_path_twin_peak_v0.5.2"
+
+    def predict_minutes(
+        self,
+        l90_mat: np.ndarray,
+        leq_mat: np.ndarray,
+        floor_mat: np.ndarray,
+        suffixes: List[str],
+        ts_dt: Optional[pd.Series] = None,
+        band_offsets: Optional[np.ndarray] = None,
+    ) -> pd.DataFrame:
+        n_rows = l90_mat.shape[0]
+        raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
+        ex = raw_l90_mat - floor_mat
+
+        core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
+        core_peak_ex = np.maximum(ex[:, 17], ex[:, 18])
+        hf_ref_l90 = 0.5 * (l90_mat[:, 22] + l90_mat[:, 23])
+        hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
+        hump_vs_hf = core_peak_l90 - hf_ref_l90
+        hump_vs_6k3 = core_peak_l90 - l90_mat[:, 20]
+        dip_4k_2k5 = l90_mat[:, 18] - l90_mat[:, 16]
+        dip_2k_2k5 = l90_mat[:, 15] - l90_mat[:, 16]
+        roll_4k_5k = l90_mat[:, 18] - l90_mat[:, 19]
+
+        # Path A: Clean Gas Burner (burner_clean)
+        raw_clean = (
+            (core_peak_ex >= BURNER_MIN_EMERG_DB)
+            & (ex[:, 18] >= BURNER_MIN_4K_EMERG_DB)
+            & (ex[:, 15] >= BURNER_MIN_2K_EMERG_DB)
+            & (dip_4k_2k5 >= BURNER_MIN_DIP_4K_2K5_DB)
+            & (roll_4k_5k >= BURNER_MIN_ROLL_4K_5K_DB)
+            & (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB)
+            & (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB)
+            & (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB)
+        )
+
+        # Path B: Water-Masked Gas Burner (burner_water_masked)
+        raw_wm = (
+            (ex[:, 18] >= BURNER_WM_MIN_4K_EMERG_DB)
+            & (ex[:, 15] >= BURNER_WM_MIN_2K_EMERG_DB)
+            & (dip_2k_2k5 >= BURNER_WM_MIN_DIP_2K_2K5_DB)
+            & (dip_4k_2k5 >= BURNER_WM_MIN_DIP_4K_2K5_DB)
+            & (roll_4k_5k >= BURNER_WM_MIN_ROLL_4K_5K_DB)
+            & (hump_vs_hf >= BURNER_WM_MIN_HUMP_HF_DB)
+            & (hf_ref_ex <= BURNER_WM_MAX_HF_REF_EX_DB)
+        )
+
+        raw_hits = raw_clean | raw_wm
+
+        alerts = np.zeros(n_rows, dtype=bool)
+        detect_modes: List[str] = []
+        peak_bands: List[str] = []
+        prom_vals = np.zeros(n_rows, dtype=float)
+        emerg_vals = np.zeros(n_rows, dtype=float)
+        crest_vals = np.zeros(n_rows, dtype=float)
+        peak_l90_vals = np.zeros(n_rows, dtype=float)
+
+        consec_mins = 0
+        grace_used = 0
+        alert_active = False
+        last_mode = "none"
+
+        for i in range(n_rows):
+            if ts_dt is not None and i > 0:
+                dt_min = (ts_dt.iloc[i] - ts_dt.iloc[i - 1]).total_seconds() / 60.0
+                if dt_min > 2.5:
+                    alert_active = False
+                    consec_mins = 0
+                    grace_used = 0
+                    last_mode = "none"
+
+            if raw_hits[i]:
+                consec_mins = min(255, consec_mins + 1)
+                grace_used = 0
+                last_mode = "clean" if raw_clean[i] else "water_masked"
+                if consec_mins >= BURNER_MIN_CONSEC_MINS:
+                    alert_active = True
+            elif (
+                alert_active
+                and grace_used < BURNER_GRACE_DIP_MINS
+                and core_peak_ex[i] >= BURNER_MIN_EMERG_DB
+            ):
+                grace_used += 1
+            else:
+                alert_active = False
+                consec_mins = 0
+                grace_used = 0
+                last_mode = "none"
+
+            dom_b = TARGET_BAND_INDICES[int(np.argmax(ex[i, TARGET_BAND_INDICES]))]
+            alerts[i] = alert_active
+            detect_modes.append(last_mode if alert_active else "none")
+            peak_bands.append(suffixes[dom_b])
+            prom_vals[i] = float(hump_vs_hf[i])
+            emerg_vals[i] = float(core_peak_ex[i])
+            crest_vals[i] = float(leq_mat[i, dom_b] - l90_mat[i, dom_b])
+            peak_l90_vals[i] = float(core_peak_l90[i])
+
+        return pd.DataFrame(
+            {
+                "hf_alert": alerts,
+                "detect_mode": detect_modes,
+                "raw_burner_clean": raw_clean,
+                "raw_burner_wm": raw_wm,
+                "raw_burner_hit": raw_hits,
+                "hf_band": peak_bands,
+                "hf_prom_db": prom_vals,
+                "hf_emerg_db": emerg_vals,
+                "hf_crest_db": crest_vals,
+                "hf_peak_l90": peak_l90_vals,
+                "hf_ref_l90": hf_ref_l90,
+            }
+        )
+
+
+def detect_hf_minutes(
+    l90_mat: np.ndarray,
+    leq_mat: np.ndarray,
+    floor_mat: np.ndarray,
+    suffixes: List[str],
+    ts_dt: Optional[pd.Series] = None,
+    band_offsets: Optional[np.ndarray] = None,
+    classifier: Optional[AcousticClassifier] = None,
+) -> pd.DataFrame:
+    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier)."""
+    clf = classifier if classifier is not None else RuleBasedTwinPeakClassifier()
+    return clf.predict_minutes(
+        l90_mat=l90_mat,
+        leq_mat=leq_mat,
+        floor_mat=floor_mat,
+        suffixes=suffixes,
+        ts_dt=ts_dt,
+        band_offsets=band_offsets,
+    )
+
+
+def analyze_local_hf_masking(
+    df: pd.DataFrame,
+    l90_mat: np.ndarray,
+    floor_mat: np.ndarray,
+    has_valid_floor: bool = True,
+    band_offsets: Optional[np.ndarray] = None,
+) -> Tuple[LocalMaskingInfo, np.ndarray]:
+    """Placement QA: detect sustained non-target local HF/water masking (>=10 min runs).
+
+    Returns (LocalMaskingInfo, high_local_hf_masking_bool_array).
+    """
+    n_rows = len(df)
+    tag_vec = np.zeros(n_rows, dtype=bool)
+    if n_rows == 0 or not has_valid_floor:
+        return LocalMaskingInfo(0, 0, 0.0, 0, "", False, []), tag_vec
+
+    raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
+    ex = raw_l90_mat - floor_mat
+    hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
+    non_alert = ~df["hf_alert"].to_numpy(dtype=bool)
+    mask = non_alert & ((hf_ref_ex > MASKING_HF_REF_EX_DB) | (ex[:, 20] > MASKING_6K3_EX_DB))
+    total_mins = int(mask.sum())
+    if total_mins == 0:
+        return LocalMaskingInfo(0, 0, 0.0, 0, "", False, []), tag_vec
+
+    idxs = np.where(mask)[0]
+    groups: List[List[int]] = [[int(idxs[0])]]
+    for idx in idxs[1:]:
+        if idx - groups[-1][-1] <= 2:
+            groups[-1].append(int(idx))
+        else:
+            groups.append([int(idx)])
+
+    ts = df["ts_dt"]
+    sustained = [g for g in groups if len(g) >= MASKING_MIN_CONSEC_MINS]
+    windows: List[Tuple[str, int]] = []
+    for g in sustained:
+        tag_vec[g] = True
+        w_str = f"{ts.iloc[g[0]].strftime('%H:%M')}–{ts.iloc[g[-1]].strftime('%H:%M')}"
+        windows.append((w_str, len(g)))
+
+    continuous_mins = sum(len(g) for g in sustained)
+    longest_g = max(groups, key=len)
+    longest_len = len(longest_g)
+    longest_win = f"{ts.iloc[longest_g[0]].strftime('%H:%M')}–{ts.iloc[longest_g[-1]].strftime('%H:%M')}"
+    pct = 100.0 * float(total_mins) / float(max(1, n_rows))
+    warn = continuous_mins >= MASKING_MIN_CONSEC_MINS
+    info = LocalMaskingInfo(
+        total_mins=total_mins,
+        continuous_mins=continuous_mins,
+        pct_window=pct,
+        longest_run_min=longest_len,
+        longest_window=longest_win,
+        warn=warn,
+        windows=windows,
+    )
+    return info, tag_vec
+
+
+def detect_outdoor_session(
+    df: pd.DataFrame,
+    l90_mat: np.ndarray,
+) -> OutdoorRegimeInfo:
+    """Detect an indoor-to-outdoor relocation/reboot transition in mixed daily logs.
+
+    Checks two physical cues separating a quiet indoor charging prefix (>=30 min)
+    from a louder outdoor deployment suffix (>=60 min):
+      1. Reboot (uptime_s drop < -30 s) coinciding with acoustic (+4 dB bb_l90 or
+         +6 dB 100 Hz), humidity (+12 %RH), or charge->discharge vbat transition.
+      2. Continuous move without reboot: >= +6.5 dB step in 100 Hz L90 AND >= +4.5 dB
+         step in broadband L90 (or >= +15 %RH + >= +3.5 dB broadband L90).
+    """
+    n = len(df)
+    ts = df["ts_dt"]
+    default_info = OutdoorRegimeInfo(
+        detected=False,
+        start_idx=0,
+        start_ts=ts.iloc[0],
+        indoor_mins=0,
+        reason="full file appears single-regime",
+    )
+    if n < 90:
+        return default_info
+
+    bb = df["bb_l90"].to_numpy(dtype=float) if "bb_l90" in df.columns else np.mean(l90_mat[:, 0:12], axis=1)
+    l100 = l90_mat[:, 2]  # 100 Hz band strongly reflects outdoor traffic/ambient vs quiet room
+    has_env, _, rh_v, _ = extract_valid_env(df)
+    vbat = pd.to_numeric(df["vbat_mv"], errors="coerce").to_numpy(dtype=float) if "vbat_mv" in df.columns else None
+
+    def _charge_to_discharge_note(idx: int) -> str:
+        if vbat is None or idx < 30 or (n - idx) < 60:
+            return ""
+        b_sl = vbat[max(0, idx - 45) : idx]
+        a_sl = vbat[idx : min(n, idx + 60)]
+        if not (np.isfinite(b_sl).any() and np.isfinite(a_sl).any()):
+            return ""
+        # Charging/USB-held indoors: flat/rising near >=4080 mV, then discharging outdoors (dropping >=15 mV/hr)
+        slope_b = float(b_sl[-1] - b_sl[0])
+        slope_a = float(a_sl[-1] - a_sl[0])
+        if np.nanmedian(b_sl) >= 4080.0 and slope_b >= -5.0 and slope_a <= -12.0:
+            return "chg->dischg"
+        return ""
+
+    # Cue 1: Reboot / power-cycle transition (e.g. unplugged from indoor USB charger)
+    if "uptime_s" in df.columns:
+        up = pd.to_numeric(df["uptime_s"], errors="coerce").to_numpy(dtype=float)
+        reboots = np.where(np.diff(up) < -30.0)[0] + 1
+        for r_idx in reboots:
+            if r_idx < 30 or (n - r_idx) < 60:
+                continue
+            b_sl = slice(max(0, r_idx - 30), r_idx)
+            a_sl = slice(r_idx, min(n, r_idx + 30))
+            d_bb = float(np.median(bb[a_sl]) - np.median(bb[b_sl]))
+            d_100 = float(np.median(l100[a_sl]) - np.median(l100[b_sl]))
+            d_rh = (
+                float(np.nanmedian(rh_v[a_sl]) - np.nanmedian(rh_v[b_sl]))
+                if has_env and np.isfinite(rh_v[b_sl]).any() and np.isfinite(rh_v[a_sl]).any()
+                else 0.0
+            )
+            chg_note = _charge_to_discharge_note(int(r_idx))
+            if d_bb >= 4.0 or d_100 >= 6.0 or d_rh >= 12.0:
+                parts = [f"reboot@+{d_bb:.1f}dB bb", f"+{d_100:.1f}dB 100Hz"]
+                if has_env and d_rh >= 8.0:
+                    parts.append(f"+{d_rh:.0f}%RH")
+                if chg_note:
+                    parts.append(chg_note)
+                return OutdoorRegimeInfo(
+                    detected=True,
+                    start_idx=int(r_idx),
+                    start_ts=ts.iloc[int(r_idx)],
+                    indoor_mins=int(r_idx),
+                    reason=", ".join(parts),
+                )
+
+    # Cue 2: Continuous relocation without reboot (search early/morning portion up to 75% of file)
+    win = 15
+    s_l100 = pd.Series(l100).rolling(win, min_periods=win).median()
+    s_bb = pd.Series(bb).rolling(win, min_periods=win).median()
+    jump_100 = (s_l100.shift(-win) - s_l100).to_numpy(dtype=float)
+    jump_bb = (s_bb.shift(-win) - s_bb).to_numpy(dtype=float)
+
+    search_lo = 30
+    search_hi = min(n - 60, int(n * 0.75))
+    if search_hi <= search_lo:
+        return default_info
+
+    best_i = -1
+    best_score = -1.0
+    for i in range(search_lo, search_hi):
+        if not (np.isfinite(jump_100[i]) and np.isfinite(jump_bb[i])):
+            continue
+        if ts.iloc[i].hour >= 14:
+            continue
+        d_rh = 0.0
+        if has_env:
+            rh_b = rh_v[max(0, i - win) : i + 1]
+            rh_a = rh_v[i + 1 : min(n, i + 1 + win)]
+            if np.isfinite(rh_b).any() and np.isfinite(rh_a).any():
+                d_rh = float(np.nanmedian(rh_a) - np.nanmedian(rh_b))
+        acoustic_hit = (jump_100[i] >= 6.5) and (jump_bb[i] >= 4.5)
+        env_hit = (d_rh >= 15.0) and (jump_bb[i] >= 3.5)
+        if acoustic_hit or env_hit:
+            score = jump_100[i] + jump_bb[i] + (0.3 * max(0.0, d_rh))
+            if score > best_score:
+                best_score = score
+                best_i = i
+
+    if best_i < 0:
+        return default_info
+
+    bb_before = float(np.median(bb[max(0, best_i - 20) : best_i + 1]))
+    bb_after = float(np.median(bb[best_i + 1 : min(n, best_i + 25)]))
+    mid_bb = 0.5 * (bb_before + bb_after)
+    refined = best_i + 1
+    for k in range(max(search_lo, best_i - 5), min(n - 60, best_i + win + 2)):
+        if bb[k] >= mid_bb and (k + 1 < n and bb[k + 1] >= mid_bb - 1.0):
+            refined = k
+            break
+
+    d_100_final = float(np.median(l100[refined : min(n, refined + 30)]) - np.median(l100[max(0, refined - 30) : refined]))
+    d_bb_final = float(np.median(bb[refined : min(n, refined + 30)]) - np.median(bb[max(0, refined - 30) : refined]))
+    chg_note = _charge_to_discharge_note(int(refined))
+    parts = [f"+{d_bb_final:.1f}dB bb", f"+{d_100_final:.1f}dB 100Hz"]
+    if chg_note:
+        parts.append(chg_note)
+    return OutdoorRegimeInfo(
+        detected=True,
+        start_idx=int(refined),
+        start_ts=ts.iloc[int(refined)],
+        indoor_mins=int(refined),
+        reason=f"regime jump ({', '.join(parts)})",
+    )
+
+
+def select_quiet_baseline(
+    ts: pd.Series,
+    l90_mat: np.ndarray,
+    la90_vec: np.ndarray,
+    baseline_arg: Optional[str],
+    allowed_mask: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, float, str]:
+    """Select quiet baseline spectrum (explicit HH:MM-HH:MM or auto 30m quietest inside allowed_mask)."""
+    hm = ts.dt.strftime("%H:%M")
+    if baseline_arg:
+        parts = baseline_arg.split("-")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid --baseline '{baseline_arg}', expected HH:MM-HH:MM")
+        s_hm, e_hm = parts[0].strip(), parts[1].strip()
+        mask = (hm >= s_hm) & (hm <= e_hm)
+        if not mask.any():
+            raise ValueError(f"Baseline window {baseline_arg} matched 0 rows")
+        label = f"{s_hm}–{e_hm}"
+        return np.median(l90_mat[mask], axis=0), float(np.median(la90_vec[mask])), label
+
+    if allowed_mask is not None and np.any(allowed_mask):
+        idx_map = np.where(allowed_mask)[0]
+        sub_l90 = l90_mat[idx_map]
+        sub_la90 = la90_vec[idx_map]
+        sub_ts = ts.iloc[idx_map].reset_index(drop=True)
+        suffix_lbl = "auto outdoor"
+    else:
+        sub_l90 = l90_mat
+        sub_la90 = la90_vec
+        sub_ts = ts.reset_index(drop=True)
+        suffix_lbl = "auto"
+
+    hf_energy = np.mean(sub_l90[:, 15:24], axis=1)
+    win = min(30, len(hf_energy))
+    roll = pd.Series(hf_energy).rolling(win, min_periods=win).mean()
+    end_idx = int(roll.idxmin()) if roll.notna().any() else int(np.argmin(hf_energy))
+    start_idx = max(0, end_idx - win + 1)
+    sl = slice(start_idx, end_idx + 1)
+    label = f"{sub_ts.iloc[start_idx].strftime('%H:%M')}–{sub_ts.iloc[end_idx].strftime('%H:%M')} ({suffix_lbl})"
+    return np.median(sub_l90[sl], axis=0), float(np.median(sub_la90[sl])), label
+
+
+def cluster_hf_episodes(
+    df: pd.DataFrame,
+    l90_mat: np.ndarray,
+    quiet_vec: np.ndarray,
+    quiet_la90: float,
+    suffixes: List[str],
+    gap_bridge_min: int = 3,
+) -> List[HfEpisode]:
+    """Group detected HF alert minutes into episodes, bridging gaps <= gap_bridge_min."""
+    alert_idx = np.where(df["hf_alert"].to_numpy())[0]
+    if len(alert_idx) == 0:
+        return []
+
+    groups: List[List[int]] = [[int(alert_idx[0])]]
+    for idx in alert_idx[1:]:
+        prev_idx = groups[-1][-1]
+        dt_min = (df["ts_dt"].iloc[idx] - df["ts_dt"].iloc[prev_idx]).total_seconds() / 60.0
+        if dt_min <= (gap_bridge_min + 1.1):
+            groups[-1].append(int(idx))
+        else:
+            groups.append([int(idx)])
+
+    band_to_i = {s: i for i, s in enumerate(suffixes)}
+    episodes: List[HfEpisode] = []
+    for ep_num, idxs in enumerate(groups, start=1):
+        i0, i1 = idxs[0], idxs[-1]
+        ts0, ts1 = df["ts_dt"].iloc[i0], df["ts_dt"].iloc[i1]
+        span_min = int(round((ts1 - ts0).total_seconds() / 60.0)) + 1
+
+        sub = df.iloc[idxs]
+        dom_band = str(sub["hf_band"].mode().iloc[0])
+        b_idx = band_to_i[dom_band]
+        modes = sub["detect_mode"].tolist() if "detect_mode" in sub.columns else ["clean"] * len(idxs)
+        n_clean = sum(1 for m in modes if m == "clean")
+        n_wm = sum(1 for m in modes if m == "water_masked")
+        if n_clean > 0 and n_wm > 0:
+            ep_mode = "mixed"
+        elif n_wm > 0:
+            ep_mode = "water_masked"
+        else:
+            ep_mode = "clean"
+
+        dom_l90 = l90_mat[idxs, b_idx]
+        dom_delta = dom_l90 - quiet_vec[b_idx]
+        ep_delta_la90 = float(np.median(df["la90_eff"].iloc[idxs]) - quiet_la90)
+
+        episodes.append(
+            HfEpisode(
+                episode_id=ep_num,
+                start_ts=ts0,
+                end_ts=ts1,
+                span_min=span_min,
+                active_min=len(idxs),
+                detect_mode=ep_mode,
+                clean_min=n_clean,
+                water_masked_min=n_wm,
+                dominant_band=dom_band,
+                max_l90=float(np.max(sub["hf_peak_l90"])),
+                mean_l90=float(np.mean(sub["hf_peak_l90"])),
+                max_delta_quiet_db=float(np.max(dom_delta)),
+                max_prom_db=float(np.max(sub["hf_prom_db"])),
+                mean_crest_db=float(np.mean(sub["hf_crest_db"])),
+                delta_la90_dba=ep_delta_la90,
+            )
+        )
+    return episodes
+
+
+def find_rejected_clusters(
+    df: pd.DataFrame,
+    l90_mat: np.ndarray,
+    floor_mat: np.ndarray,
+    quiet_vec: np.ndarray,
+    suffixes: List[str],
+    has_valid_floor: bool = True,
+    band_offsets: Optional[np.ndarray] = None,
+) -> List[RejectedCluster]:
+    """Classify non-target confounder clusters rejected by the 2-5 kHz burner detector."""
+    delta_mat = l90_mat - quiet_vec
+    raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
+    ex = (raw_l90_mat - floor_mat) if has_valid_floor else delta_mat
+    non_alert = ~df["hf_alert"].to_numpy()
+    ts = df["ts_dt"]
+    n_bands = l90_mat.shape[1]
+
+    core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
+    hf_ref_l90 = 0.5 * (l90_mat[:, 22] + l90_mat[:, 23])
+    hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
+
+    # 1. Nighttime 8 kHz insect tones (crickets)
+    prom_8k = l90_mat[:, 21] - 0.5 * (l90_mat[:, 20] + l90_mat[:, 22])
+    cricket_8k_mask = non_alert & (ex[:, 21] >= 4.5) & (prom_8k >= 3.0)
+
+    # 2. Evening 16-20 kHz ultrasonic events / Inverter PWM carrier (26-band logs only)
+    if n_bands >= 26:
+        ultra_ex = np.maximum(ex[:, 24], ex[:, 25])
+        ultra_delta = np.maximum(delta_mat[:, 24], delta_mat[:, 25])
+        ultra_l90 = np.maximum(l90_mat[:, 24], l90_mat[:, 25])
+        ultra_mask = (
+            non_alert
+            & (ultra_ex >= 12.0)
+            & (ultra_delta >= 8.0)
+            & ((ultra_l90 - hf_ref_l90) >= 10.0)
+        )
+    else:
+        ultra_mask = np.zeros(len(df), dtype=bool)
+
+    # 3. Broadband water spray / solar fountain / overflow basin (strictly excludes hf_alert/Path B)
+    water_mask = (
+        non_alert
+        & (hf_ref_ex >= 3.2)
+        & (ex[:, 20] >= 4.0)
+        & ((core_peak_l90 - l90_mat[:, 20]) < 1.5)
+    )
+
+    # 4. Low-frequency compressor / water pump / night A/C machinery (63-250 Hz dominant)
+    lf_max_delta = np.max(delta_mat[:, 0:7], axis=1)
+    lf_mask = non_alert & (~water_mask) & (lf_max_delta >= 6.5) & (hf_ref_ex < 3.2)
+
+    clusters: List[RejectedCluster] = []
+
+    def extract(mask: np.ndarray, category: str, band_slice: slice, min_len: int) -> None:
+        idxs = np.where(mask)[0]
+        if len(idxs) == 0:
+            return
+        groups: List[List[int]] = [[int(idxs[0])]]
+        for idx in idxs[1:]:
+            if idx - groups[-1][-1] <= 3:
+                groups[-1].append(int(idx))
+            else:
+                groups.append([int(idx)])
+        for g in groups:
+            if len(g) < min_len:
+                continue
+            sub_delta = delta_mat[g, :]
+            rel_band = band_slice.start + int(np.argmax(np.max(sub_delta[:, band_slice], axis=0)))
+            clusters.append(
+                RejectedCluster(
+                    category=category,
+                    start_ts=ts.iloc[g[0]],
+                    end_ts=ts.iloc[g[-1]],
+                    minutes=len(g),
+                    peak_band=suffixes[rel_band],
+                    max_delta_quiet_db=float(np.max(sub_delta[:, rel_band])),
+                    median_prom_db=float(np.median(df["hf_prom_db"].iloc[g])),
+                    median_crest_db=float(np.median(df["hf_crest_db"].iloc[g])),
+                )
+            )
+
+    extract(cricket_8k_mask, "Nighttime 8 kHz Insect Tones (Crickets)", slice(21, 22), min_len=5)
+    if n_bands >= 26:
+        extract(ultra_mask, "Evening 16–20 kHz Ultrasonic Events", slice(24, 26), min_len=3)
+    extract(water_mask, "Broadband Water Spray / Fountain / Hose", slice(20, 24), min_len=2)
+    extract(lf_mask, "Low-Freq Compressor / Machinery (63–250 Hz)", slice(0, 7), min_len=5)
+    clusters.sort(key=lambda c: c.start_ts)
+    return clusters
+
+
+def merge_rejected_clusters(
+    clusters: List[RejectedCluster],
+    max_gap_min: int = 20,
+    blocked_ts: Optional[pd.Series] = None,
+) -> List[RejectedCluster]:
+    """Merge nearby rejected clusters of the same category without bridging across active target alerts."""
+    if not clusters:
+        return []
+    by_cat: Dict[str, List[RejectedCluster]] = {}
+    for cl in clusters:
+        by_cat.setdefault(cl.category, []).append(cl)
+
+    has_blocked = blocked_ts is not None and len(blocked_ts) > 0
+    merged_all: List[RejectedCluster] = []
+    for cat, items in by_cat.items():
+        items.sort(key=lambda c: c.start_ts)
+        cur = items[0]
+        cur_prom_w = cur.median_prom_db * cur.minutes
+        cur_crest_w = cur.median_crest_db * cur.minutes
+        for nxt in items[1:]:
+            gap = (nxt.start_ts - cur.end_ts).total_seconds() / 60.0
+            crosses_target = False
+            if has_blocked and gap <= max_gap_min:
+                crosses_target = bool(((blocked_ts > cur.end_ts) & (blocked_ts < nxt.start_ts)).any())
+            if gap <= max_gap_min and not crosses_target:
+                total_min = cur.minutes + nxt.minutes
+                cur_prom_w += nxt.median_prom_db * nxt.minutes
+                cur_crest_w += nxt.median_crest_db * nxt.minutes
+                peak_band = nxt.peak_band if nxt.max_delta_quiet_db > cur.max_delta_quiet_db else cur.peak_band
+                cur = RejectedCluster(
+                    category=cat,
+                    start_ts=cur.start_ts,
+                    end_ts=max(cur.end_ts, nxt.end_ts),
+                    minutes=total_min,
+                    peak_band=peak_band,
+                    max_delta_quiet_db=max(cur.max_delta_quiet_db, nxt.max_delta_quiet_db),
+                    median_prom_db=cur_prom_w / total_min,
+                    median_crest_db=cur_crest_w / total_min,
+                    sub_count=cur.sub_count + nxt.sub_count,
+                )
+            else:
+                merged_all.append(cur)
+                cur = nxt
+                cur_prom_w = cur.median_prom_db * cur.minutes
+                cur_crest_w = cur.median_crest_db * cur.minutes
+        merged_all.append(cur)
+
+    merged_all.sort(key=lambda c: (c.start_ts, c.category))
+    return merged_all
