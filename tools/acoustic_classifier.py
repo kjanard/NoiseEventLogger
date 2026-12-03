@@ -401,9 +401,16 @@ def analyze_local_hf_masking(
 
     raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
     ex = raw_l90_mat - floor_mat
-    hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
+    min_hf_ex = np.minimum(ex[:, 22], ex[:, 23])
     non_alert = ~df["hf_alert"].to_numpy(dtype=bool)
-    mask = non_alert & ((hf_ref_ex > MASKING_HF_REF_EX_DB) | (ex[:, 20] > MASKING_6K3_EX_DB))
+    # Require broadband water energy across 6.3 kHz + BOTH 10 kHz & 12.5 kHz so narrowband
+    # 10 kHz evening insects (12.5 kHz quiet) and 16 kHz ultrasonic spillover (6.3 kHz quiet)
+    # do not trigger false Local HF/Water Masking QA warnings.
+    mask = (
+        non_alert
+        & (ex[:, 20] >= 4.0)
+        & ((min_hf_ex > 4.0) | ((ex[:, 20] > MASKING_6K3_EX_DB) & (min_hf_ex > 2.5)))
+    )
     total_mins = int(mask.sum())
     if total_mins == 0:
         return LocalMaskingInfo(0, 0, 0.0, 0, "", False, []), tag_vec
@@ -609,10 +616,23 @@ def select_quiet_baseline(
         sub_ts = ts.reset_index(drop=True)
         suffix_lbl = "auto"
 
-    hf_energy = np.mean(sub_l90[:, 15:24], axis=1)
-    win = min(30, len(hf_energy))
-    roll = pd.Series(hf_energy).rolling(win, min_periods=win).mean()
-    end_idx = int(roll.idxmin()) if roll.notna().any() else int(np.argmin(hf_energy))
+    # Score 30-min outdoor windows prioritizing quiet target bands (2-5 kHz + 4 kHz) alongside
+    # upper HF & LA90, while rejecting windows with residual burner shape (4k - 2.5k > 1.5 dB).
+    target_2_5k = np.mean(sub_l90[:, 15:20], axis=1)
+    upper_hf = np.mean(sub_l90[:, 20:24], axis=1)
+    score_1m = (0.50 * target_2_5k) + (0.25 * sub_l90[:, 18]) + (0.15 * upper_hf) + (0.10 * sub_la90)
+    dip_4k_2k5 = sub_l90[:, 18] - sub_l90[:, 16]
+
+    win = min(30, len(score_1m))
+    roll_score = pd.Series(score_1m).rolling(win, min_periods=win).mean()
+    roll_dip = pd.Series(dip_4k_2k5).rolling(win, min_periods=win).median()
+    valid_win = roll_score.notna() & (roll_dip <= 1.5)
+    if valid_win.any():
+        end_idx = int(roll_score.where(valid_win).idxmin())
+    elif roll_score.notna().any():
+        end_idx = int(roll_score.idxmin())
+    else:
+        end_idx = int(np.argmin(score_1m))
     start_idx = max(0, end_idx - win + 1)
     sl = slice(start_idx, end_idx + 1)
     label = f"{sub_ts.iloc[start_idx].strftime('%H:%M')}–{sub_ts.iloc[end_idx].strftime('%H:%M')} ({suffix_lbl})"
@@ -728,10 +748,12 @@ def find_rejected_clusters(
     else:
         ultra_mask = np.zeros(len(df), dtype=bool)
 
-    # 3. Broadband water spray / solar fountain / overflow basin (strictly excludes hf_alert/Path B)
+    # 3. Broadband water spray / solar fountain / overflow basin (strictly excludes hf_alert/Path B
+    # and requires both 10 kHz & 12.5 kHz >= 3.0 dB so narrowband 10 kHz insects are not mislabeled)
+    min_hf_ex = np.minimum(ex[:, 22], ex[:, 23])
     water_mask = (
         non_alert
-        & (hf_ref_ex >= 3.2)
+        & (min_hf_ex >= 3.0)
         & (ex[:, 20] >= 4.0)
         & ((core_peak_l90 - l90_mat[:, 20]) < 1.5)
     )

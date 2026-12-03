@@ -1093,7 +1093,7 @@ def write_markdown_report(
             if len(masking.windows) > 5:
                 win_list += f" และอีก {len(masking.windows) - 5} ช่วง"
             lines.append(
-                f"- **การตรวจสอบคุณภาพตำแหน่งวางไมค์ (Placement QA — `high_local_hf_masking`):** พบเสียงซ่า/น้ำใกล้ตัว (`hf_ref_ex > {MASKING_HF_REF_EX_DB:.1f} dB` หรือ `ex_6k3 > {MASKING_6K3_EX_DB:.1f} dB` ที่ไม่ใช่เตาฟู่) "
+                f"- **การตรวจสอบคุณภาพตำแหน่งวางไมค์ (Placement QA — `high_local_hf_masking`):** พบเสียงซ่า/น้ำใกล้ตัวแบบ Broadband (`ex_6k3 >= 4.0 dB` ร่วมกับทั้ง `10k & 12.5k > 4.0 dB` ที่ไม่ใช่เตาฟู่) "
                 f"รวม **`{masking.total_mins}` นาที** (`{masking.pct_window:.1f}%` ของช่วงวิเคราะห์; ช่วงต่อเนื่อง >= {MASKING_MIN_CONSEC_MINS}m: {win_list})"
             )
             lines.append("")

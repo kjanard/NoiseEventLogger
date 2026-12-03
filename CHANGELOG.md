@@ -8,7 +8,21 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 ---
 
 ## [Unreleased]
-- Planned (`TODO.md`): IEC 61672 / PTEC acoustic & environmental chamber calibration (`L1`/`L2`) and outdoor Acoustic Windscreen + Rain Hood.
+
+### Added
+- **Multi-Day Labeled Ground-Truth & Regression Manifest (`tools/ground_truth.json`):**
+  - Cataloged verified field ground-truth intervals and regression invariants across 5 days (`2026-11-28`, `2026-11-29`, `2026-12-01`, `2026-12-02`, and `2026-12-03`) covering `clean`, `water_masked`, throttled/low-simmer (`burner_medium_throttled` / `burner_low_simmer`), overflow-basin negative control, indoor Inverter A/C, evening insects, and passing vehicles to power automated regression checks and future supervised ML training (`AcousticClassifier`).
+
+### Changed
+- **Target-Band-Weighted `Auto Quiet Baseline` (`tools/acoustic_classifier.py`):**
+  - Updated `select_quiet_baseline()` to score 30-minute outdoor windows using `0.50*mean(2k..5k) + 0.25*l90_4k + 0.15*mean(6.3k..12.5k) + 0.10*la90` while filtering out windows with residual burner spectral shape (`l90_4k - l90_2k5 > 1.5 dB`). On `2026-12-03.csv`, this prevents selecting a throttled midday burner window (`13:36–14:05`) and accurately anchors to the quiet post-shutdown window (`18:02–18:31`, `4 kHz = -86.2 dBFS`).
+- **Broadband `6.3 + 10 + 12.5 kHz` Placement QA & Water-Mask Gating (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`):**
+  - Hardened `analyze_local_hf_masking()` and `water_mask` confounder classification to require simultaneous broadband water energy across `6.3 kHz >= 4.0 dB` AND **both** `10 kHz` and `12.5 kHz` (`min(ex_10k, ex_12k5) > 4.0 dB`, or `ex_6k3 > 8.0 dB` with `min(ex_10k, ex_12k5) > 2.5 dB`), eliminating false Placement QA warnings caused by narrowband `10 kHz` evening insects and `16 kHz` ultrasonic spillover.
+  - **Field A/B Verification (no firmware changes; `v0.5.2` SSoT bit-exact `1,346/1,346 = 100.00%` parity verified on `2026-12-03.csv`):**
+    - `2026-12-02.csv` *(overflow basin ON)*: `0m` alerts, Placement QA `808m (80.1%)` (`max=795m`, `WARN`).
+    - `2026-12-03.csv` *(overflow basin unplugged)*: `4m` (`1` ep, `12:54–12:57`), `0` evening alerts, Placement QA **`45m (4.9%)` (`QA: OK`)** (down from `194m / 21.0% WARN`).
+    - `2026-11-28` (`3m`), `2026-11-29` (`110m`), `2026-12-01` (`223m`): all confirmed counts and `0` evening alerts preserved unchanged.
+- **Planned (`TODO.md`):** IEC 61672 / PTEC acoustic & environmental chamber calibration (`L1`/`L2`), outdoor Acoustic Windscreen + Rain Hood, and supervised ML `AcousticClassifier` trained on `tools/ground_truth.json`.
 
 ---
 

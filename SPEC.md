@@ -92,7 +92,9 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
 ├── requirements.txt                 # Python dependencies for offline analyzer
 ├── reference/                       # Official Waveshare ESP32-S3-RLCD-4.2 demos & schematic (read-only)
 ├── tools/
-│   └── analyze_noise_log.py         # Phase 4: Daily spectrogram & evidence report generator
+│   ├── acoustic_classifier.py       # Phase 5 (v0.5.2): ML-ready Dual-Path Twin-Peak Classification Core & Placement QA (SSoT)
+│   ├── analyze_noise_log.py         # Phase 4/5: Dual-Output executive/spectrogram PNG & evidence report generator
+│   └── ground_truth.json            # Multi-day labeled field ground truth for regression & future ML training
 └── NoiseEventLogger/
     ├── NoiseEventLogger.ino         # Setup, FreeRTOS task orchestration, main loop watchdog
     ├── config.h                     # Sampling rate (48 kHz), 26 bands, FFT/hop, HF detector thresholds
@@ -345,14 +347,14 @@ One compact JSON object per minute (no pretty-printing over network):
   7. **Offline Evidence Analyzer (`tools/analyze_noise_log.py`):**
      - Supports 24-band Phase 3, 26-band Phase 4, and 75-column Phase 5 CSVs (including `cal_db`, `gain_db` self-noise scaling, `marker`, and `temp_c`/`rh_pct`); outputs `<date>_evidence_spectrogram.png`, `<date>_evidence_report.md`, and `<date>_hf_episodes.csv`.
 
-### Phase 5: Environmental Sensor (`SHTC3`), `75`-Column CSV (`cal_db`) & Dew-Point Analysis (`v0.5.0`)
-- **Files added/updated:** `env_sensor.h/.cpp`, `speaker_tone.h/.cpp`, `config.h`, `calibration.h/.cpp`, `dsp_octave.h/.cpp`, `display_ui.h/.cpp`, `storage_log.h/.cpp`, `NoiseEventLogger.ino`, `tools/analyze_noise_log.py`.
+### Phase 5: Environmental Sensor (`SHTC3`), `75`-Column CSV (`cal_db`) & Dew-Point Analysis (`v0.5.0–v0.5.2`)
+- **Files added/updated:** `env_sensor.h/.cpp`, `speaker_tone.h/.cpp`, `config.h`, `calibration.h/.cpp`, `dsp_octave.h/.cpp`, `display_ui.h/.cpp`, `storage_log.h/.cpp`, `NoiseEventLogger.ino`, `tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`, `tools/ground_truth.json`.
 - **Capabilities:**
   1. **Non-Blocking `SHTC3` (`0x70`) Driver (`env_sensor.cpp`):** Reuses shared `TwoWire` + `s_i2cMutex` (no duplicate ESP-IDF I2C bus), disables clock stretching (`0x7866`), verifies CRC-8 (`0x31`) on ID (`0x0887` verified) and measurements, and issues `SLEEP (0xB098)` immediately after each 10-second poll to minimize power and PCB heating.
   2. **PCB Self-Heating Trim & Magnus Compensation (`CAL TEMP`):** Corrects enclosure/PCB heat via NVS key `"t_ofs"` (`DEFAULT_TEMP_OFFSET_C = -4.0f`, matching Waveshare `SHTC3_PETP_VOL = 4`) and applies Magnus vapor-pressure conservation so compensated `%RH` tracks true room humidity (`~51–53%` vs `40–41%` raw uncompensated).
   3. **`ES8311` Status Chimes (`speaker_tone.cpp`) & `ST7305` Warm-Reset Fix (`display_ui.cpp`):** Plays transient ascending/descending chimes on boot and low-battery sleep while `ES7210` is idle (then cleanly suspends `ES8311` and sets `PA_CTRL = LOW`), and uses Waveshare's `10 MHz` SPI clock + `SWRESET (0x01)` for reliable warm-reset display wakeups.
   4. **75-Column Schema (`_p5.csv`) & RLCD Header:** Inserts `cal_db` after `unit` and appends `temp_c,rh_pct` after `rssi`, automatically rotating to `/logs/YYYY-MM-DD_p5.csv` if an earlier Phase 3/4 CSV exists for the date; adds `"temp_c"`/`"rh_pct"` to JSON `"sys"` and compact `B:XX% H:... XX.XC XX%` (with `!` warning above `85% RH`) to the RLCD top bar.
-  5. **Dual-Output Evidence Analyzer & Modular Classification Core (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`, `v0.5.2`):** Separates the ML-ready Dual-Path Twin-Peak Classification Core (`AcousticClassifier` / `RuleBasedTwinPeakClassifier`) and Placement QA (`high_local_hf_masking`: non-target `hf_ref_ex > 4.5 dB` or `ex_6k3 > 8.0 dB` `>= 10 min`) from Dual-Output rendering (`<date>_executive_summary.png` + `<date>_evidence_spectrogram.png` with `SHTC3` Temp/Dew/RH bottom panel), auto-trims indoor charging prefixes by default (`--include-indoor`/`--full-day` opt-out), and writes `detect_mode` to `<date>_hf_episodes.csv`.
+  5. **Dual-Output Evidence Analyzer, Modular Classification Core & Ground-Truth Manifest (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`, `tools/ground_truth.json`, `v0.5.2`):** Separates the ML-ready Dual-Path Twin-Peak Classification Core (`AcousticClassifier` / `RuleBasedTwinPeakClassifier`), target-band-weighted outdoor `Auto Quiet Baseline` (excluding residual `4k - 2.5k > 1.5 dB` burner windows), and broadband Placement QA (`high_local_hf_masking`: non-target `ex_6k3 >= 4.0 dB` AND `min(ex_10k, ex_12k5) > 4.0 dB`, or `ex_6k3 > 8.0 dB` AND `min(ex_10k, ex_12k5) > 2.5 dB`, for `>= 10 min`) from Dual-Output rendering (`<date>_executive_summary.png` + `<date>_evidence_spectrogram.png` with `SHTC3` Temp/Dew/RH bottom panel), auto-trims indoor charging prefixes by default (`--include-indoor`/`--full-day` opt-out), writes `detect_mode` to `<date>_hf_episodes.csv`, and tracks labeled multi-day field regression/ML data in `tools/ground_truth.json`.
 
 ---
 

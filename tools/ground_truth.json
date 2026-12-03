@@ -1,0 +1,131 @@
+{
+  "schema_version": "1.0",
+  "project": "NoiseEventLogger",
+  "detector_ssot_version": "v0.5.2",
+  "updated_at": "2026-12-03T23:20:00+07:00",
+  "label_taxonomy": {
+    "indoor_charging": "Device indoors on USB charger (often includes bedroom Inverter A/C 16 kHz PWM carrier)",
+    "burner_clean": "Confirmed audible high-pressure gas burner in clean outdoor ambient (Twin-Peak 2k+4k)",
+    "burner_water_masked": "Confirmed audible gas burner overlapping with nearby solar fountain / water spray",
+    "burner_medium_throttled": "Audible moderate/throttled burner with odor (elevated 4-6.3 kHz, weaker 2 kHz; future ML target)",
+    "burner_low_simmer": "Reduced/simmer burner level above evening floor (future ML target)",
+    "burner_very_faint": "Very faint simmer audible only from middle of street (below mic SNR threshold)",
+    "burner_off": "Confirmed gas burner OFF (clean negative control)",
+    "water_overflow_basin": "Continuous front-yard overflow basin / fountain broadband water hiss (6.3-12.5 kHz)",
+    "water_spray_hose": "Intermittent hose wash / garden water spray",
+    "crickets_8k": "Nighttime 8 kHz narrowband insect chorus",
+    "insects_10k_16k_ultrasonic": "Evening narrowband 10 kHz insects and 16-20 kHz ultrasonic activity",
+    "traffic_morning_lf": "Morning 63-250 Hz road traffic / pump activity",
+    "ac_night_lf": "Late-night 63-250 Hz A/C compressor activity",
+    "own_car_transient": "Resident vehicle arrival/departure transient (not burner)"
+  },
+  "days": [
+    {
+      "date": "2026-11-28",
+      "csv": "logs/2026-11-28.csv",
+      "firmware_phase": "Phase 3 (24-band @ 32 kHz, +24.0 dB gain)",
+      "outdoor_start": "08:09:23",
+      "fountain_status": "intermittent_hose_and_fountain",
+      "regression": {
+        "evening_cutoff": "18:42",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 3
+      },
+      "segments": [
+        { "start": "00:00", "end": "08:08", "label": "indoor_charging", "notes": "Indoor prefix before moving outdoors" },
+        { "start": "12:37", "end": "12:39", "label": "burner_clean", "notes": "Short 3.15-4 kHz burner burst" },
+        { "start": "19:00", "end": "20:06", "label": "crickets_8k", "notes": "Confirmed nighttime 8 kHz crickets (burner OFF)" }
+      ]
+    },
+    {
+      "date": "2026-11-29",
+      "csv": "logs/2026-11-29.csv",
+      "firmware_phase": "Phase 4 (26-band @ 48 kHz, +33.0 dB gain)",
+      "outdoor_start": "06:59:45",
+      "fountain_status": "intermittent_spray",
+      "regression": {
+        "evening_cutoff": "18:42",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 110,
+        "expected_placement_qa_warn": false
+      },
+      "segments": [
+        { "start": "00:00", "end": "06:58", "label": "indoor_charging", "notes": "Indoor quiet night before outdoor deployment" },
+        { "start": "07:00", "end": "08:50", "label": "burner_clean", "notes": "KEY-marked morning gas burner + 08:51 patrol drop" },
+        { "start": "10:42", "end": "11:00", "label": "burner_clean", "notes": "Verified daytime burner restart with passing traffic" },
+        { "start": "14:17", "end": "14:20", "label": "water_spray_hose", "notes": "Broadband hose/water spray confounder" },
+        { "start": "18:20", "end": "19:12", "label": "water_spray_hose", "notes": "Evening broadband water spray confounder" },
+        { "start": "18:37", "end": "20:23", "label": "insects_10k_16k_ultrasonic", "notes": "Evening 16-20 kHz ultrasonic activity (burner OFF)" },
+        { "start": "19:10", "end": "21:23", "label": "crickets_8k", "notes": "Nighttime 8 kHz crickets (burner OFF)" }
+      ]
+    },
+    {
+      "date": "2026-12-01",
+      "csv": "logs/2026-12-01.csv",
+      "firmware_phase": "Phase 5 v0.5.1 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "06:46:45",
+      "fountain_status": "solar_fountain_daytime_and_evening",
+      "regression": {
+        "evening_cutoff": "18:00",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 223,
+        "expected_morning_min_ge": 75,
+        "expected_noon_wm_min_gt": 130,
+        "expected_afternoon_1540_1725_alerts": 0,
+        "expected_placement_qa_warn": true
+      },
+      "segments": [
+        { "start": "06:46", "end": "07:54", "label": "traffic_morning_lf", "notes": "Morning traffic + early hose spray (marker=1 left latched while at work)" },
+        { "start": "08:07", "end": "09:44", "label": "burner_clean", "notes": "Morning loud Twin-Peak burner (76m confirmed)" },
+        { "start": "11:29", "end": "14:29", "label": "burner_water_masked", "notes": "Noon burner overlapping solar fountain (147m recovered via Path B)" },
+        { "start": "15:40", "end": "17:25", "label": "burner_off", "notes": "Brief non-burner spikes (must reject -> 0 alerts)" },
+        { "start": "18:00", "end": "21:15", "label": "insects_10k_16k_ultrasonic", "notes": "Evening fountain + 20 kHz ultrasonic (burner OFF)" }
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "csv": "logs/2026-12-02.csv",
+      "firmware_phase": "Phase 5 v0.5.1 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "06:12:28",
+      "fountain_status": "continuous_overflow_basin_0943_2300",
+      "is_negative_control": true,
+      "regression": {
+        "evening_cutoff": "18:30",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 0,
+        "expected_placement_qa_warn": true
+      },
+      "segments": [
+        { "start": "00:00", "end": "06:09", "label": "indoor_charging", "notes": "Bedroom USB charging + Inverter A/C 16 kHz PWM carrier (-72 dBFS)" },
+        { "start": "06:12", "end": "09:42", "label": "burner_off", "notes": "Confirmed rest day (no burner; includes 06:12-07:47 traffic and 08:18-08:55 non-burner bursts)" },
+        { "start": "09:43", "end": "23:00", "label": "water_overflow_basin", "notes": "797m continuous front-yard overflow basin negative control (0 FP required)" },
+        { "start": "18:40", "end": "23:00", "label": "insects_10k_16k_ultrasonic", "notes": "Evening 16 kHz ultrasonic overlapping overflow basin" },
+        { "start": "21:05", "end": "23:00", "label": "ac_night_lf", "notes": "Late-night 63-250 Hz A/C overlapping overflow basin" }
+      ]
+    },
+    {
+      "date": "2026-12-03",
+      "csv": "logs/2026-12-03.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3, on-device Dual-Path SSoT)",
+      "outdoor_start": "07:03:02",
+      "fountain_status": "unplugged_off",
+      "board_placement": "identical_to_2026-12-01",
+      "regression": {
+        "evening_cutoff": "18:30",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 4,
+        "expected_firmware_parity_pct": 100.0,
+        "expected_placement_qa_warn": false
+      },
+      "segments": [
+        { "start": "00:00", "end": "07:00", "label": "indoor_charging", "notes": "Indoor charging (includes 00:13:09 v0.5.2 firmware flash reboot)" },
+        { "start": "08:30", "end": "10:30", "label": "burner_very_faint", "notes": "Very faint simmer audible only from middle of road" },
+        { "start": "11:00", "end": "13:55", "label": "burner_medium_throttled", "notes": "Audible moderate/throttled burner with odor (4-6.3 kHz elevated, 2 kHz borderline ~+3.5 dB; key ML training case)" },
+        { "start": "13:05", "end": "13:10", "label": "own_car_transient", "notes": "Resident car departure around 13:07 (transient, not burner peak)" },
+        { "start": "14:00", "end": "17:15", "label": "burner_low_simmer", "notes": "Reduced burner simmer (~-83 dBFS @ 4 kHz), still above evening floor" },
+        { "start": "17:30", "end": "22:28", "label": "burner_off", "notes": "Confirmed OFF (~17:51 cliff to -86.1 dBFS @ 4 kHz); evening narrowband 10 kHz + 16 kHz insects" },
+        { "start": "19:55", "end": "20:05", "label": "own_car_transient", "notes": "Resident car return near 20:00" }
+      ]
+    }
+  ]
+}

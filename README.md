@@ -103,7 +103,8 @@ NoiseEventLogger/
 ├── requirements.txt        # Python packages for offline analyzer
 ├── tools/
 │   ├── acoustic_classifier.py  # ML-ready Dual-Path Twin-Peak Classification Core & Placement QA (SSoT)
-│   └── analyze_noise_log.py    # Dual-Output executive/spectrogram PNG & evidence report generator
+│   ├── analyze_noise_log.py    # Dual-Output executive/spectrogram PNG & evidence report generator
+│   └── ground_truth.json       # Multi-day labeled field ground truth for regression & future ML training
 ├── NoiseEventLogger.ino    # Boot sequence, dual-core FreeRTOS orchestration
 ├── config.h                # 48 kHz DSP constants, 26 bands, HF detector & battery thresholds
 ├── board_pins.h            # Verified Waveshare ESP32-S3-RLCD-4.2 pinout
@@ -135,7 +136,7 @@ NoiseEventLogger/
 
 ## Python Dual-Output Evidence Analyzer ([tools/analyze_noise_log.py](tools/analyze_noise_log.py))
 
-Powered by the decoupled ML-ready Classification Core ([tools/acoustic_classifier.py](tools/acoustic_classifier.py)), works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (auto-trimming indoor charging prefixes by default, locking auto Quiet Baseline to the outdoor session, flagging `high_local_hf_masking` Placement QA, and matching `EP-01..` episode IDs across both PNGs and reports):
+Powered by the decoupled ML-ready Classification Core ([tools/acoustic_classifier.py](tools/acoustic_classifier.py)) and backed by the 5-day labeled ground-truth manifest ([tools/ground_truth.json](tools/ground_truth.json)), works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (auto-trimming indoor charging prefixes by default, selecting a target-band-weighted outdoor Quiet Baseline that excludes residual burner windows, flagging broadband `6.3 + 10 + 12.5 kHz` `high_local_hf_masking` Placement QA without evening-insect false warnings, and matching `EP-01..` episode IDs across both PNGs and reports):
 
 Rows without valid timestamps are ignored; if no valid timestamp remains, the analyzer exits with a clear error.
 
@@ -155,7 +156,7 @@ python -m venv .venv
 | `--include-indoor` / `--full-day` | `False` | Keep leading indoor segment in charts/report instead of auto-trimming (baseline stays outdoor-only). |
 | `--start` | Full file start | Optional window start (`HH:MM`). |
 | `--end` | Full file end | Optional window end (`HH:MM`). |
-| `--baseline` | Auto outdoor quietest 30m | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots. |
+| `--baseline` | Auto outdoor target-quietest 30m | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots (auto mode weights `2–5 kHz` + `4 kHz` and excludes residual `4k - 2.5k > 1.5 dB` burner windows). |
 | `--gap-bridge` | `3` | Maximum gap (minutes) bridged inside one continuous HF episode. |
 | `--cal-offset` | `None` | Optional global calibration offset (dB) for legacy `dBSPL` CSVs lacking `cal_db`. |
 | `--band-offsets` | `None` | Optional per-band `CAL BAND` trims (e.g. `3.15k:-1.0,4k:0.5`) to match firmware raw-floor emergence. |
