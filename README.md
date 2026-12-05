@@ -6,6 +6,51 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
 
 > Release history & acoustic parameter changes are tracked in [CHANGELOG.md](CHANGELOG.md). Technical architecture & math are documented in [SPEC.md](SPEC.md).
 
+### On-Device UI Preview (`ST7305` $400 \times 300$ Reflective LCD)
+
+| Normal Outdoor Monitoring (`1m L90 FLOOR`) | Active Target Detection (`! BURNER ALERT !` + `*MARK*`) |
+| :---: | :---: |
+| ![RLCD Normal Monitoring](docs/images/rlcd_normal.png) | ![RLCD Clean Burner Alert](docs/images/rlcd_burner_alert.png) |
+
+*Pixel-accurate `400×300` renders directly from [display_ui.cpp](display_ui.cpp) using real field log frames (`2026-12-01`, `+33 dB` gain, `W:SLP` NTP auto-sleep).*
+
+---
+
+## System Architecture & Dataflow
+
+```mermaid
+flowchart LR
+  subgraph HW["Hardware Front-End (Waveshare ESP32-S3-RLCD-4.2)"]
+    MIC["ES7210 Dual-Mic ADC<br/>48 kHz TDM (+33 dB fixed)"]
+    ENV["SHTC3 Temp/RH<br/>PCF85063 RTC · KEY · VBAT"]
+  end
+
+  subgraph C1["Core 1: Real-Time DSP (Zero Audio Retention)"]
+    FFT["4096-pt Hann FFT (16 hops/s)<br/>26 x 1/3-Octave (63 Hz - 20 kHz)"]
+    AWT["IEC 61672-1 A-Weighting<br/>Fast/Slow (LAeq, LA90, LAFmax)"]
+    DET["Dual-Path Twin-Peak Detector<br/>Path A Clean / Path B Water-Masked"]
+    WIPE["Zero-Wipe PCM RAM Buffer<br/>(No Audio Saved or Streamed)"]
+  end
+
+  subgraph C0["Core 0: Display, Storage & Power"]
+    RLCD["ST7305 400x300 RLCD<br/>Live 1s + 1m L90 + Alert Banner"]
+    SD["SD_MMC 75-Col Daily CSV<br/>(/logs/YYYY-MM-DD.csv)"]
+    NET["Wi-Fi NTP Auto-Sleep (W:SLP)<br/>or Async HTTPS Ingest"]
+  end
+
+  subgraph PY["Offline Evidence Analyzer (Python)"]
+    CLF["tools/acoustic_classifier.py<br/>SSoT Core + Placement QA"]
+    REP["tools/analyze_noise_log.py<br/>Dual-Output PNGs + MD + CSV"]
+  end
+
+  MIC --> FFT & AWT
+  FFT --> DET
+  MIC -.-> WIPE
+  FFT & AWT & DET --> RLCD & SD & NET
+  ENV --> RLCD & SD
+  SD --> CLF --> REP
+```
+
 ---
 
 ## Key Features (Phase 5 / `v0.5.2`)
@@ -42,6 +87,15 @@ Designed for continuous 24/7 deployment to separate stationary high-frequency je
   - **Solid black bars:** Completed 1-minute `1/3`-octave $L_{90}$ (or live `1s` bars during the first 60-second warmup).
   - **Hollow outline box above bar:** Live `1s` level exceeding `1m L90`.
   - **Contrast-inverting dashed line (`--=Floor`):** Measured anechoic self-noise floor reference across all 26 bands.
+
+<details>
+<summary>Preview: Path B Water-Masked Burner Alert (<code>! BURNER+WTR (4kHz) !</code>)</summary>
+
+![RLCD Water-Masked Burner Alert](docs/images/rlcd_water_masked.png)
+
+*When a nearby fountain or water spray raises `6.3–12.5 kHz` ambient energy (`hf_ref_ex <= 7.0 dB`), Path B still detects the `2 kHz + 4 kHz` Twin-Peak burner signature and displays `! BURNER+WTR (4kHz) !`.*
+
+</details>
 
 ---
 
@@ -96,6 +150,7 @@ No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrat
 ```text
 NoiseEventLogger/
 ├── reference/              # Official Waveshare ESP32-S3-RLCD-4.2 demos (read-only, Waveshare license)
+├── docs/images/            # Pixel-accurate RLCD UI previews & sample Dual-Output analyzer charts
 ├── LICENSE                 # Non-Commercial & Share-Alike software license (NC-SA 1.0)
 ├── CHANGELOG.md            # Versioned acoustic/firmware/schema changelog
 ├── SPEC.md                 # Full engineering & mathematical specification (Phases 1–5)
@@ -168,6 +223,18 @@ Generated outputs under `reports/<date>/`:
 - `<date>_evidence_spectrogram.png`: Technical appendix with gain-aware `L90` spectrogram (`[-88, -65] dBFS` @ `+33 dB`), `Delta L90` (`[-5, +12] dB`) + Red/Orange `hf_alert` top strip & `EP-01..` callouts, cyan `2–5 kHz` framing, and bottom `SHTC3` Temp/Dew/RH panel (Phase 5).
 - `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, Dual-Path detector breakdown (`clean` vs `water_masked`), Placement QA (`high_local_hf_masking`), environmental dew-point checks, and merged rejected non-target clusters.
 - `<date>_hf_episodes.csv`: Per-episode timestamps, `detect_mode` (`clean`/`water_masked`/`mixed`), dominant band, max emergence, prominence, and `delta_la90_dba`.
+
+### Sample Dual-Output Evidence Charts (`2026-12-01` Field Log)
+
+**1. Stakeholder Executive Summary (`_executive_summary.png`)**
+![Sample Executive Summary](docs/images/sample_executive_summary.png)
+
+<details>
+<summary><strong>2. Technical L90 / Delta-L90 Spectrogram &amp; SHTC3 Environmental Panel (<code>_evidence_spectrogram.png</code>)</strong></summary>
+
+![Sample Evidence Spectrogram](docs/images/sample_evidence_spectrogram.png)
+
+</details>
 
 ---
 
