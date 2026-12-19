@@ -7,7 +7,7 @@ Classification Core). Supports Phase 3 (24-band @ 32 kHz), Phase 4 (26-band @ 48
 and Phase 5 (+ cal_db + SHTC3 Temp/RH) CSV logs.
 
 Outputs (under reports/<date>/ by default):
-  - <date>_executive_summary.png    (KPI cards, 6-lane swimlane Gantt, 0 dB trend)
+  - <date>_executive_summary.png    (KPI cards, 7-lane swimlane Gantt, 0 dB trend)
   - <date>_evidence_spectrogram.png (L90 + Delta L90 spectrograms + SHTC3 env)
   - <date>_evidence_report.md       (bilingual Thai/English evidence + Placement QA report)
   - <date>_hf_episodes.csv          (structured episode table with detect_mode)
@@ -215,7 +215,7 @@ def plot_executive_summary(
 ) -> None:
     """Render stakeholder-friendly 3-section Executive Summary PNG:
     (a) 4 KPI Cards (+ Placement QA status & optional Local HF Masking warning banner),
-    (b) 6-Lane Event Swimlane separating Clean vs Water-Masked Burner & Filtered Ambient,
+    (b) 7-Lane Event Swimlane separating Mode A vs Mode B Burner & Filtered Ambient,
     (c) 0 dB-Referenced 5m Trend.
     """
     _ = (df_full, unit_lbl)
@@ -414,7 +414,7 @@ def plot_executive_summary(
     lane_specs = [
         ("TARGET: Gas Burner\n(Mode A: 2k+4k)", "TARGET_CLEAN", "#c0392b", 0.54),
         ("TARGET: High-Fire Peak\n(Mode B: 3.15–5 kHz)", "TARGET_WM", "#e67e22", 0.54),
-        ("Heavy A/C Condenser\n(63 & 250 Hz Load)", "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", "#6c5ce7", 0.44),
+        ("Heavy A/C Condenser\n(63 & 250 Hz Load)", "Heavy A/C Condenser (63 & 250 Hz Load)", "#6c5ce7", 0.44),
         ("Water / Rain / Hose /\nOverflow Basin", "WATER_LANE", "#0097a7", 0.44),
         ("Low-Freq Traffic / A/C /\nPump (63–250 Hz)", "Low-Freq Traffic / A/C / Pump (63–250 Hz)", "#b7950b", 0.44),
         ("Crickets (8 kHz)", "Nighttime 8 kHz Insect Tones (Crickets)", "#8d6e63", 0.44),
@@ -663,7 +663,7 @@ def plot_executive_summary(
     ax_gantt.set_ylim(-0.55, n_lanes + top_pad)
     ax_gantt.grid(True, axis="x", linestyle=":", alpha=0.35, zorder=0)
     ax_gantt.set_title(
-        "Event Classification Swimlane (Dual-Path Burner Target vs Automatically Filtered Ambient Sources)",
+        "Event Classification Swimlane (Dual-Mode v3.2 Burner Target vs Automatically Filtered Ambient Sources)",
         loc="left",
         fontsize=10.8,
         fontweight="bold",
@@ -744,12 +744,12 @@ def plot_executive_summary(
         zorder=2,
     )
     ax_trend.axhline(
-        BURNER_MIN_HUMP_HF_DB,
+        MODE_A_MIN_PROM_4K_DB,
         color="#94a3b8",
         linestyle="--",
         linewidth=1.0,
         alpha=0.80,
-        label=f"Clean Hump Gate (+{BURNER_MIN_HUMP_HF_DB:.0f} dB)",
+        label=f"Mode A Prom Gate (+{MODE_A_MIN_PROM_4K_DB:.1f} dB)",
         zorder=2,
     )
 
@@ -1040,7 +1040,7 @@ def plot_evidence_spectrogram(
     ax1.axhline(n_bands - 0.5, color="#2c3e50", linewidth=0.9)
     ax1.set_ylabel("1/3-Octave (Hz)", fontweight="bold")
     ax1.set_title(
-        f"Delta L90 vs Quiet Baseline ({quiet_label}) — Positive = Louder (dB)  |  Top Strip: Red=Clean, Orange=WM, Purple=Hallway A/C (Rej)",
+        f"Delta L90 vs Quiet Baseline ({quiet_label}) — Positive = Louder (dB)  |  Top Strip: Red=Mode A, Orange=Mode B, Purple=Heavy A/C (Rej)",
         fontweight="bold",
         fontsize=10.3,
     )
@@ -1448,7 +1448,7 @@ def write_markdown_report(
         lines.append("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
         for ep in episodes:
             mode_disp = (
-                f"`mixed` ({ep.clean_min}c/{ep.water_masked_min}w)"
+                f"`mixed` ({ep.clean_min}A/{ep.water_masked_min}B)"
                 if ep.detect_mode == "mixed"
                 else f"`{ep.detect_mode}`"
             )
@@ -1824,11 +1824,11 @@ def main() -> int:
     print(f"[OK] Quiet Baseline: {quiet_label} (LA90={quiet_la90:.1f})")
     tot_c = sum(e.clean_min for e in episodes)
     tot_w = sum(e.water_masked_min for e in episodes)
-    print(f"[OK] Detected HF Episodes ({len(episodes)}, active={sum(e.active_min for e in episodes)}m: clean={tot_c}m, water_masked={tot_w}m):")
+    print(f"[OK] Detected HF Episodes ({len(episodes)}, active={sum(e.active_min for e in episodes)}m: mode_a={tot_c}m, mode_b={tot_w}m):")
     for ep in episodes:
         print(
             f"     {ep.code}: {ep.start_ts.strftime('%H:%M:%S')}..{ep.end_ts.strftime('%H:%M:%S')} "
-            f"span={ep.span_min}m active={ep.active_min}m mode={ep.detect_mode}({ep.clean_min}c/{ep.water_masked_min}w) "
+            f"span={ep.span_min}m active={ep.active_min}m mode={ep.detect_mode}({ep.clean_min}A/{ep.water_masked_min}B) "
             f"band={ep.dominant_band} max_L90={ep.max_l90:.1f} dQuiet=+{ep.max_delta_quiet_db:.1f}dB "
             f"prom=+{ep.max_prom_db:.1f}dB crest={ep.mean_crest_db:.2f}dB dLA90={ep.delta_la90_dba:+.2f}"
         )

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-NoiseEventLogger — Modular Acoustic Classification Core (SSoT v0.5.2)
+NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.2)
 
 Decouples acoustic signal classification, indoor/outdoor regime detection,
 quiet-baseline selection, episode clustering, confounder rejection, and
 Placement QA (Local HF Masking) from plotting/reporting so a future ML model
 (e.g., scikit-learn / ONNX / TFLite) can plug in cleanly via `AcousticClassifier`.
 
-All detector constants are mirrored verbatim from firmware `config.h` (SSoT).
+All detector constants are mirrored verbatim from firmware `config.h` (SSoT v3.2).
 """
 
 from __future__ import annotations
@@ -1224,7 +1224,7 @@ def find_rejected_clusters(
                 )
             )
 
-    extract(hallway_ac_mask, "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", slice(15, 20), min_len=3)
+    extract(hallway_ac_mask, "Heavy A/C Condenser (63 & 250 Hz Load)", slice(15, 20), min_len=3)
     extract(cricket_8k_mask, "Nighttime 8 kHz Insect Tones (Crickets)", slice(21, 22), min_len=5)
     if n_bands >= 26:
         extract(ultra_mask, "Evening 16–20 kHz Ultrasonic Events", slice(24, 26), min_len=3)

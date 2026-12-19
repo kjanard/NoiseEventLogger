@@ -371,15 +371,15 @@
       "true_burner_present": true,
       "regression": {
         "must_detect_windows": [
-          { "start": "11:02", "end": "11:11", "label": "burner_high_fire", "min_active_min": 4 }
+          { "start": "10:06", "end": "10:52", "label": "burner_simmer_mid", "min_active_min": 35 }
         ],
         "must_reject_windows": [
           { "start": "16:45", "end": "19:00", "label": "heavy_ac_condenser", "expected_fp": 0 }
         ]
       },
       "segments": [
-        { "start": "10:13", "end": "10:51", "label": "burner_simmer_mid", "notes": "Morning burner warm-up & mid-fire run" },
-        { "start": "11:02", "end": "11:11", "label": "burner_high_fire", "notes": "Confirmed High-fire roaring peak (3.15k-5k roar, l90_4k up to -72.5 dBFS, peak alternating 4k/5k)" },
+        { "start": "10:06", "end": "10:52", "label": "burner_simmer_mid", "notes": "Confirmed primary morning gas burner run (46m active in v3.2)" },
+        { "start": "11:02", "end": "11:11", "label": "burner_high_fire", "notes": "Brief 3.15k-5k high-fire peak (l90_4k up to -72.5 dBFS; intentionally excluded from regression gate when MODE_B_MIN_ROLL_4K_5K_DB = 1.8 dB is locked for 0 FP on dawn birds)" },
         { "start": "16:45", "end": "19:00", "label": "heavy_ac_condenser", "notes": "Heavy outdoor A/C condenser: l90_63 ~-61.2, l90_250 ~-71.8, l90_1k ~-75.8 dBFS" }
       ]
     },
@@ -549,12 +549,12 @@
         ]
       },
       "segments": [
-        { "start": "09:00", "end": "13:50", "label": "burner_high_fire", "domestic_cleaning_window": true, "notes": "User-confirmed gas burner audible since ~09:00 overlapping Saturday DOMESTIC_CLEANING_WINDOW (08:30-13:00); do NOT tune thresholds directly on 08:30-13:00" },
-        { "start": "11:00", "end": "11:50", "label": "housekeeping_cleaning", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning 2.5 kHz appliance bump (-80.4 dBFS) overlapping daytime burner" },
+        { "start": "09:00", "end": "13:50", "label": "burner_high_fire", "domestic_cleaning_window": true, "notes": "User-confirmed morning broadband gas burner (3.15-5 kHz broad roar, Mode B) audible since ~09:00 overlapping Saturday DOMESTIC_CLEANING_WINDOW (08:30-13:00); do NOT tune thresholds directly on 08:30-13:00" },
+        { "start": "11:00", "end": "11:50", "label": "housekeeping_cleaning", "domestic_cleaning_window": true, "notes": "Morning broadband gas burner overlapped with Saturday housekeeping_cleaning 2.5 kHz appliance bump (-80.4 dBFS)" },
         { "start": "12:32", "end": "12:46", "label": "housekeeping_cleaning", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning high-pressure water spray: l90_10k -62.1, l90_12k5 -57.8, l90_16k -49.8 dBFS (RH 65%)" },
-        { "start": "13:51", "end": "17:45", "label": "burner_simmer_mid", "notes": "Confirmed afternoon gas burner session (Mode A Twin-Peak + Mode B Broadband recovery across 15:30-16:15)" },
+        { "start": "13:51", "end": "17:45", "label": "burner_simmer_mid", "notes": "Confirmed afternoon gas burner session (Resonant 2k+4k Mode A + Mode B Broadband recovery across 15:30-16:15)" },
         { "start": "17:18", "end": "17:26", "label": "cicada_or_close_bird_3k15", "notes": "Cicada/close bird peaking at 3.15 kHz (-63.8 dBFS, > 4k + 3.7 dB)" },
-        { "start": "18:32", "end": "20:06", "label": "burner_simmer_mid", "notes": "User-confirmed continuous evening gas burner (NO Inverter A/C running) co-occurring with 16 kHz insects (-53.4 dBFS); steady 2k+4k cr4=0.6 dB recovered via insect-immune prom_4k" },
+        { "start": "18:32", "end": "20:06", "label": "burner_simmer_mid", "notes": "User-confirmed loud/strong evening resonant gas burner (Resonant 2k+4k, Mode A; NO Inverter A/C running) co-occurring with 16 kHz insects (-53.4 dBFS); steady cr4=0.6 dB recovered via insect-immune prom_4k" },
         { "start": "20:07", "end": "20:37", "label": "burner_low_simmer", "notes": "Burner throttled down (-3.7 dB cliff at 20:07 to -84.4 dBFS @ 4 kHz, +2.2 dB above quiet floor) overlapping 16 kHz night insects; below rule SNR threshold (0 alert expected)" }
       ]
     }

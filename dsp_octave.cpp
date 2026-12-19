@@ -318,20 +318,23 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                        (scr <= MODE_B_ROAR_MAX_CREST_4K);
   }
 
-  // Independent persistence tracks matching Python / Web JS SSoT (3m / 6m / 7m, gap <= 2m)
+  // Independent persistence tracks matching Python / Web JS SSoT (3m / 6m / 7m, gap <= 2m).
+  // Keep s_persist_*.active alive across <= 2m grace dips to bridge passing vehicles, but emit
+  // alert_now only on genuine hit minutes so no 2-minute trailing false-positive tail leaks after shutdown.
   updatePersistTrack(&s_persist_ab,    hit_mode_a || hit_mode_b_peak, hard_reject, BURNER_MIN_CONSEC_MINS);
   updatePersistTrack(&s_persist_broad, hit_mode_b_broad,              hard_reject, BURNER_BROAD_MIN_CONSEC_MINS);
   updatePersistTrack(&s_persist_roar,  hit_mode_b_roar,               hard_reject, BURNER_ROAR_MIN_CONSEC_MINS);
 
-  const bool alert_now = s_persist_ab.active || s_persist_broad.active || s_persist_roar.active;
+  const bool alert_ab    = s_persist_ab.active    && (hit_mode_a || hit_mode_b_peak);
+  const bool alert_broad = s_persist_broad.active && hit_mode_b_broad;
+  const bool alert_roar  = s_persist_roar.active  && hit_mode_b_roar;
+  const bool alert_now   = alert_ab || alert_broad || alert_roar;
+
   if (alert_now) {
-    const bool is_high_fire = (s_persist_ab.active && hit_mode_b_peak) ||
-                              s_persist_roar.active ||
-                              (s_persist_broad.active && !(s_persist_ab.active && hit_mode_a));
-    if (hit_mode_a || hit_mode_b_peak || hit_mode_b_broad || hit_mode_b_roar ||
-        s_burner_last_mode == HF_MODE_NONE) {
-      s_burner_last_mode = is_high_fire ? HF_MODE_HIGH_FIRE : HF_MODE_SIMMER_MID;
-    }
+    const bool is_high_fire = (alert_ab && hit_mode_b_peak) ||
+                              alert_roar ||
+                              (alert_broad && !(alert_ab && hit_mode_a));
+    s_burner_last_mode = is_high_fire ? HF_MODE_HIGH_FIRE : HF_MODE_SIMMER_MID;
   } else {
     s_burner_last_mode = HF_MODE_NONE;
   }
