@@ -1,6 +1,7 @@
 #include "dsp_octave.h"
 #include "calibration.h"
 
+#include <atomic>
 #include <esp_dsp.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -23,7 +24,10 @@ constexpr float   PCM_FULL_SCALE      = 32768.0f;
 constexpr float   INV_PCM_FULL_SCALE  = 1.0f / PCM_FULL_SCALE;
 constexpr float   THEORETICAL_SINE_DB = -3.0103f;
 constexpr float   SELF_TEST_TOL_DB    = 0.5f;
+constexpr uint8_t BAND_IDX_63         = 0;
+constexpr uint8_t BAND_IDX_250        = 6;
 constexpr uint8_t BAND_IDX_1K         = 12;
+constexpr uint8_t BAND_IDX_1K6        = 14;
 constexpr uint8_t BAND_IDX_2K         = 15;
 constexpr uint8_t BAND_IDX_2K5        = 16;
 constexpr uint8_t BAND_IDX_3K15       = 17;
@@ -33,6 +37,8 @@ constexpr uint8_t BAND_IDX_6K3        = 20;
 constexpr uint8_t BAND_IDX_10K        = 22;
 constexpr uint8_t BAND_IDX_12K5       = 23;
 constexpr uint8_t BAND_IDX_16K        = 24;
+
+std::atomic<float> s_ambient_rh_pct{NAN};
 
 // IEC 61672-1 A-weighting response at 1k, 4k, 16k Hz (dB relative to 1 kHz)
 constexpr float   IEC_AW_1K_DB        = 0.000f;
@@ -103,10 +109,26 @@ float    s_min_laf_max_pow = 0.0f;
 float    s_min_las_max_pow = 0.0f;
 uint32_t s_min_clips       = 0;
 
-uint8_t        s_burner_consec_mins = 0;
-uint8_t        s_burner_grace_used  = 0;
-bool           s_burner_alert_state = false;
+struct PersistTrack {
+  uint8_t hits;
+  uint8_t grace_used;
+  bool    active;
+};
+
+PersistTrack   s_persist_ab         = {};
+PersistTrack   s_persist_broad      = {};
+PersistTrack   s_persist_roar       = {};
 HfDetectMode_t s_burner_last_mode   = HF_MODE_NONE;
+
+// Causal 5-minute trailing median ring buffer for Mode B2 (Broadband) & B3 (Roar)
+float          s_med5_l1k6[MODE_B_MEDIAN_WIN] = {};
+float          s_med5_l2k[MODE_B_MEDIAN_WIN]  = {};
+float          s_med5_l4k[MODE_B_MEDIAN_WIN]  = {};
+float          s_med5_l6k3[MODE_B_MEDIAN_WIN] = {};
+float          s_med5_l10k[MODE_B_MEDIAN_WIN] = {};
+float          s_med5_cr4[MODE_B_MEDIAN_WIN]  = {};
+uint8_t        s_med5_count                   = 0;
+uint8_t        s_med5_pos                     = 0;
 
 inline float powerToDb(float power, float offset_db) {
   const float clamped = (power > DBFS_POWER_EPSILON) ? power : DBFS_POWER_EPSILON;
@@ -164,6 +186,34 @@ void computeMinuteStats(const float raw_values[SECONDS_PER_MINUTE],
   *out_l90 = (sorted[5] + 0.9f * (sorted[6] - sorted[5])) + offset_db;
 }
 
+float medianRing5(const float buf[MODE_B_MEDIAN_WIN], uint8_t count) {
+  float tmp[MODE_B_MEDIAN_WIN];
+  for (uint8_t i = 0; i < count; ++i) {
+    tmp[i] = buf[i];
+  }
+  sortAscending(tmp, count);
+  const uint8_t mid = count / 2U;
+  return ((count & 1U) != 0U) ? tmp[mid] : (0.5f * (tmp[mid - 1U] + tmp[mid]));
+}
+
+void updatePersistTrack(PersistTrack *tr, bool hit, bool hard_reject, uint8_t min_hits) {
+  if (hit) {
+    if (tr->hits < 255U) {
+      tr->hits++;
+    }
+    tr->grace_used = 0U;
+    if (tr->hits >= min_hits) {
+      tr->active = true;
+    }
+  } else if (!hard_reject && tr->hits > 0U && tr->grace_used < BURNER_GRACE_DIP_MINS) {
+    tr->grace_used++;
+  } else {
+    tr->active     = false;
+    tr->hits       = 0U;
+    tr->grace_used = 0U;
+  }
+}
+
 void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                         const float raw_l90[OCTAVE_BAND_COUNT],
                         bool *out_alert,
@@ -171,68 +221,119 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
                         uint8_t *out_peak_band,
                         float *out_prom_db,
                         float *out_emerg_db) {
-  (void)raw_leq;  // Daytime passing traffic raises Leq-L90; use L90 persistence instead
-
-  // Compute gain-aware per-band emergence above hardware self-noise floor (raw dBFS,
-  // unaffected by acoustic per-band trim) and trimmed levels for cross-band spectral shape.
+  // Compute gain-normalized levels (@ +33.0 dB ref) for physical thresholds, trimmed levels for
+  // cross-band spectral shape, and emergence above hardware self-noise floor for display/peak band.
   float l90_eff[OCTAVE_BAND_COUNT];
+  float l90_ref[OCTAVE_BAND_COUNT];
   float ex[OCTAVE_BAND_COUNT];
+  const float gain_shift = AnechoicGainShiftDb();
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
     l90_eff[b] = raw_l90[b] + Calibration_GetBandOffsetDb(b);
+    l90_ref[b] = raw_l90[b] - gain_shift;
     ex[b]      = raw_l90[b] - AnechoicOctL90Dbfs(b);
   }
 
-  // Dual-Path Twin-Peak metrics (2 kHz + 4 kHz with 2.5 kHz dip and 5 kHz roll-off)
-  const float core_peak_l90 = fmaxf(l90_eff[BAND_IDX_3K15], l90_eff[BAND_IDX_4K]);
-  const float core_peak_ex  = fmaxf(ex[BAND_IDX_3K15], ex[BAND_IDX_4K]);
-  const float hf_ref_l90    = 0.5f * (l90_eff[BAND_IDX_10K] + l90_eff[BAND_IDX_12K5]);
-  const float hf_ref_ex     = 0.5f * (ex[BAND_IDX_10K] + ex[BAND_IDX_12K5]);
-  const float hump_vs_hf    = core_peak_l90 - hf_ref_l90;
-  const float hump_vs_6k3   = core_peak_l90 - l90_eff[BAND_IDX_6K3];
-  const float dip_4k_2k5    = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_2K5];
-  const float dip_2k_2k5    = l90_eff[BAND_IDX_2K] - l90_eff[BAND_IDX_2K5];
-  const float roll_4k_5k    = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_5K];
+  // Insect-immune 4 kHz prominence (2.5 kHz & 10 kHz reference; excludes 12.5k / 16k / 20k)
+  const float d4_25        = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_2K5];
+  const float d2_25        = l90_eff[BAND_IDX_2K] - l90_eff[BAND_IDX_2K5];
+  const float prom_4k      = l90_eff[BAND_IDX_4K] - 0.5f * (l90_eff[BAND_IDX_2K5] + l90_eff[BAND_IDX_10K]);
+  const float roll_45      = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_5K];
+  const float diff_4_315   = l90_eff[BAND_IDX_4K] - l90_eff[BAND_IDX_3K15];
+  const float crest_4k     = raw_leq[BAND_IDX_4K] - raw_l90[BAND_IDX_4K];
+  const float crest_5k     = raw_leq[BAND_IDX_5K] - raw_l90[BAND_IDX_5K];
+  const float core_peak_ex = fmaxf(ex[BAND_IDX_4K], ex[BAND_IDX_5K]);
+  const float rh_pct       = s_ambient_rh_pct.load(std::memory_order_relaxed);
 
-  // Path A: Clean Gas Burner (burner_clean)
-  const bool raw_burner_clean = (core_peak_ex >= BURNER_MIN_EMERG_DB) &&
-                                (ex[BAND_IDX_4K] >= BURNER_MIN_4K_EMERG_DB) &&
-                                (ex[BAND_IDX_2K] >= BURNER_MIN_2K_EMERG_DB) &&
-                                (dip_4k_2k5 >= BURNER_MIN_DIP_4K_2K5_DB) &&
-                                (roll_4k_5k >= BURNER_MIN_ROLL_4K_5K_DB) &&
-                                (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB) &&
-                                (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB) &&
-                                (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB);
+  // Push current minute into causal 5-min trailing median ring buffer
+  s_med5_l1k6[s_med5_pos] = l90_ref[BAND_IDX_1K6];
+  s_med5_l2k[s_med5_pos]  = l90_ref[BAND_IDX_2K];
+  s_med5_l4k[s_med5_pos]  = l90_ref[BAND_IDX_4K];
+  s_med5_l6k3[s_med5_pos] = l90_ref[BAND_IDX_6K3];
+  s_med5_l10k[s_med5_pos] = l90_ref[BAND_IDX_10K];
+  s_med5_cr4[s_med5_pos]  = crest_4k;
+  s_med5_pos = static_cast<uint8_t>((s_med5_pos + 1U) % MODE_B_MEDIAN_WIN);
+  if (s_med5_count < MODE_B_MEDIAN_WIN) {
+    s_med5_count++;
+  }
 
-  // Path B: Water-Masked Gas Burner (burner_water_masked — burner + fountain overlap)
-  const bool raw_burner_wm = (ex[BAND_IDX_4K] >= BURNER_WM_MIN_4K_EMERG_DB) &&
-                             (ex[BAND_IDX_2K] >= BURNER_WM_MIN_2K_EMERG_DB) &&
-                             (dip_2k_2k5 >= BURNER_WM_MIN_DIP_2K_2K5_DB) &&
-                             (dip_4k_2k5 >= BURNER_WM_MIN_DIP_4K_2K5_DB) &&
-                             (roll_4k_5k >= BURNER_WM_MIN_ROLL_4K_5K_DB) &&
-                             (hump_vs_hf >= BURNER_WM_MIN_HUMP_HF_DB) &&
-                             (hf_ref_ex <= BURNER_WM_MAX_HF_REF_EX_DB);
+  // 5 Physical Hard Negative Vetoes + 10 kHz cleaning/water background guard (v3.2 SSoT)
+  const bool heavy_rain   = (isfinite(rh_pct) && rh_pct >= HN_RAIN_MIN_RH_PCT) ||
+                            (l90_ref[BAND_IDX_1K] > HN_RAIN_MIN_1K_DBFS &&
+                             l90_ref[BAND_IDX_12K5] > HN_RAIN_MIN_12K5_DBFS);
+  const bool water_spray  = (l90_ref[BAND_IDX_12K5] > HN_SPRAY_MIN_12K5_DBFS) &&
+                            (l90_ref[BAND_IDX_16K] > HN_SPRAY_MIN_16K_DBFS) &&
+                            (l90_ref[BAND_IDX_10K] > HN_SPRAY_MIN_10K_DBFS);
+  const bool cicada_3k15  = (l90_eff[BAND_IDX_3K15] > (l90_eff[BAND_IDX_4K] + HN_CICADA_DIFF_DB)) &&
+                            (l90_ref[BAND_IDX_3K15] > HN_CICADA_MIN_3K15_DBFS);
+  const bool heavy_ac     = (l90_ref[BAND_IDX_63] > HN_HEAVY_AC_63_DBFS) &&
+                            (l90_ref[BAND_IDX_250] > HN_HEAVY_AC_250_DBFS);
+  const bool diesel_truck = (l90_ref[BAND_IDX_63] > HN_DIESEL_63_DBFS) &&
+                            (l90_ref[BAND_IDX_250] < HN_DIESEL_250_MAX_DBFS) &&
+                            (crest_4k > HN_DIESEL_MIN_CREST_4K_DB);
+  const bool hard_reject  = heavy_rain || water_spray || cicada_3k15 || heavy_ac || diesel_truck;
+  const bool clean_10k    = (l90_ref[BAND_IDX_10K] <= BURNER_MAX_10K_DBFS);
 
-  const bool raw_burner_hit = raw_burner_clean || raw_burner_wm;
+  // Mode A: Simmer / Mid-fire Twin-Peak (2 kHz + 4 kHz steady L90; no crest_4k cap)
+  const bool hit_mode_a = !hard_reject && clean_10k &&
+                          (l90_ref[BAND_IDX_4K] >= MODE_A_MIN_4K_DBFS) &&
+                          (d4_25 >= MODE_A_MIN_D4_25_DB) &&
+                          (prom_4k >= MODE_A_MIN_PROM_4K_DB) &&
+                          (d2_25 >= MODE_A_MIN_D2_25_DB);
 
-  if (raw_burner_hit) {
-    if (s_burner_consec_mins < 255U) {
-      s_burner_consec_mins++;
+  // Mode B1: High-fire Narrow Peak (1-min fast path)
+  const bool hit_mode_b_peak = !hard_reject && clean_10k &&
+                               (l90_ref[BAND_IDX_4K] >= MODE_B_MIN_4K_DBFS) &&
+                               (d4_25 >= MODE_B_MIN_D4_25_DB) &&
+                               (prom_4k >= MODE_B_MIN_PROM_4K_DB) &&
+                               (roll_45 >= MODE_B_MIN_ROLL_4K_5K_DB) &&
+                               (diff_4_315 >= MODE_B_MIN_DIFF_4K_3K15_DB) &&
+                               (crest_4k <= MODE_B_MAX_CREST_4K_DB) &&
+                               (crest_5k <= MODE_B_MAX_CREST_5K_DB);
+
+  // Mode B2 (Broadband Daytime) & B3 (Sustained Roar) via causal 5-min trailing median
+  bool hit_mode_b_broad = false;
+  bool hit_mode_b_roar  = false;
+  if (!hard_reject && clean_10k &&
+      (l90_ref[BAND_IDX_63] <= MODE_B_MAX_63_DBFS) &&
+      (s_med5_count >= MODE_B_MEDIAN_MIN_PERIODS)) {
+    const float s16 = medianRing5(s_med5_l1k6, s_med5_count);
+    const float s2  = medianRing5(s_med5_l2k,  s_med5_count);
+    const float s4  = medianRing5(s_med5_l4k,  s_med5_count);
+    const float s63 = medianRing5(s_med5_l6k3, s_med5_count);
+    const float s10 = medianRing5(s_med5_l10k, s_med5_count);
+    const float scr = medianRing5(s_med5_cr4,  s_med5_count);
+
+    hit_mode_b_broad = (s4 >= MODE_B_BROAD_MIN_4K_DBFS) &&
+                       (s2 >= MODE_B_BROAD_MIN_2K_DBFS) &&
+                       ((s4 - s10) >= MODE_B_BROAD_MIN_4K_10K_DB) &&
+                       ((s2 - s10) >= MODE_B_BROAD_MIN_2K_10K_DB) &&
+                       ((s4 - s16) >= MODE_B_BROAD_MIN_4K_1K6_DB) &&
+                       ((s4 - s2)  >= MODE_B_BROAD_MIN_4K_2K_DB) &&
+                       (scr <= MODE_B_BROAD_MAX_CREST_4K);
+
+    hit_mode_b_roar  = (s4 >= MODE_B_ROAR_MIN_4K_DBFS) &&
+                       (s2 >= MODE_B_ROAR_MIN_2K_DBFS) &&
+                       ((s4 - s10) >= MODE_B_ROAR_MIN_4K_10K_DB) &&
+                       ((s4 - s63) >= MODE_B_ROAR_MIN_4K_6K3_DB) &&
+                       (scr <= MODE_B_ROAR_MAX_CREST_4K);
+  }
+
+  // Independent persistence tracks matching Python / Web JS SSoT (3m / 6m / 7m, gap <= 2m)
+  updatePersistTrack(&s_persist_ab,    hit_mode_a || hit_mode_b_peak, hard_reject, BURNER_MIN_CONSEC_MINS);
+  updatePersistTrack(&s_persist_broad, hit_mode_b_broad,              hard_reject, BURNER_BROAD_MIN_CONSEC_MINS);
+  updatePersistTrack(&s_persist_roar,  hit_mode_b_roar,               hard_reject, BURNER_ROAR_MIN_CONSEC_MINS);
+
+  const bool alert_now = s_persist_ab.active || s_persist_broad.active || s_persist_roar.active;
+  if (alert_now) {
+    const bool is_high_fire = (s_persist_ab.active && hit_mode_b_peak) ||
+                              s_persist_roar.active ||
+                              (s_persist_broad.active && !(s_persist_ab.active && hit_mode_a));
+    if (hit_mode_a || hit_mode_b_peak || hit_mode_b_broad || hit_mode_b_roar ||
+        s_burner_last_mode == HF_MODE_NONE) {
+      s_burner_last_mode = is_high_fire ? HF_MODE_HIGH_FIRE : HF_MODE_SIMMER_MID;
     }
-    s_burner_grace_used = 0;
-    s_burner_last_mode  = raw_burner_clean ? HF_MODE_CLEAN : HF_MODE_WATER_MASKED;
-    if (s_burner_consec_mins >= BURNER_MIN_CONSEC_MINS) {
-      s_burner_alert_state = true;
-    }
-  } else if (s_burner_alert_state &&
-             s_burner_grace_used < BURNER_GRACE_DIP_MINS &&
-             core_peak_ex >= BURNER_MIN_EMERG_DB) {
-    // Allow 1-minute transient bird/vehicle mask while burner energy stays elevated
-    s_burner_grace_used++;
   } else {
-    s_burner_alert_state = false;
-    s_burner_consec_mins = 0;
-    s_burner_grace_used  = 0;
-    s_burner_last_mode   = HF_MODE_NONE;
+    s_burner_last_mode = HF_MODE_NONE;
   }
 
   // Dominant band among 2k, 3.15k, 4k, 5k (highest emergence above hardware floor)
@@ -247,10 +348,10 @@ void evaluateHfNuisance(const float raw_leq[OCTAVE_BAND_COUNT],
     }
   }
 
-  *out_alert     = s_burner_alert_state;
-  *out_mode      = s_burner_alert_state ? s_burner_last_mode : HF_MODE_NONE;
+  *out_alert     = alert_now;
+  *out_mode      = alert_now ? s_burner_last_mode : HF_MODE_NONE;
   *out_peak_band = dom_band;
-  *out_prom_db   = hump_vs_hf;
+  *out_prom_db   = prom_4k;
   *out_emerg_db  = core_peak_ex;
 }
 
@@ -420,10 +521,18 @@ void DspOctave_ResetState() {
   s_min_las_max_pow = 0.0f;
   s_min_clips       = 0;
 
-  s_burner_consec_mins = 0;
-  s_burner_grace_used  = 0;
-  s_burner_alert_state = false;
-  s_burner_last_mode   = HF_MODE_NONE;
+  s_persist_ab        = {};
+  s_persist_broad     = {};
+  s_persist_roar      = {};
+  s_burner_last_mode  = HF_MODE_NONE;
+  memset(s_med5_l1k6, 0, sizeof(s_med5_l1k6));
+  memset(s_med5_l2k,  0, sizeof(s_med5_l2k));
+  memset(s_med5_l4k,  0, sizeof(s_med5_l4k));
+  memset(s_med5_l6k3, 0, sizeof(s_med5_l6k3));
+  memset(s_med5_l10k, 0, sizeof(s_med5_l10k));
+  memset(s_med5_cr4,  0, sizeof(s_med5_cr4));
+  s_med5_count        = 0;
+  s_med5_pos          = 0;
 }
 
 bool DspOctave_RunSelfTest(OctaveSelfTestResult_t *out_result) {
@@ -738,6 +847,10 @@ static bool appendFmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...) 
   return true;
 }
 
+void DspOctave_SetAmbientRh(float rh_pct) {
+  s_ambient_rh_pct.store(rh_pct, std::memory_order_relaxed);
+}
+
 int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
                                const MinuteSysInfo_t *sys_info,
                                char *out_buf,
@@ -752,9 +865,9 @@ int DspOctave_FormatMinuteJson(const MinuteReport_t &rec,
   const float gain_db  = (sys_info != nullptr) ? sys_info->gain_db : ES7210_MIC_GAIN_DB;
   const unsigned mark  = (sys_info != nullptr && sys_info->marker) ? 1U : 0U;
   const char *hf_band  = (rec.hf_peak_band < OCTAVE_BAND_COUNT) ? OCTAVE_BAND_LABELS[rec.hf_peak_band] : "4k";
-  const char *hf_mode  = (rec.hf_mode == HF_MODE_CLEAN)        ? "clean"
-                       : (rec.hf_mode == HF_MODE_WATER_MASKED) ? "water_masked"
-                                                               : "none";
+  const char *hf_mode  = (rec.hf_mode == HF_MODE_SIMMER_MID) ? "simmer_mid"
+                       : (rec.hf_mode == HF_MODE_HIGH_FIRE)  ? "high_fire"
+                                                             : "none";
   const uint32_t hf_day = (sys_info != nullptr) ? sys_info->hf_events_today : 0UL;
   size_t pos = 0;
 

@@ -84,15 +84,79 @@ MASKING_6K3_EX_DB = 8.0             # Non-alert ex_6k3 > 8.0 dB -> local HF mask
 MASKING_MIN_CONSEC_MINS = 10        # Continuous masking run threshold for QA warning
 TARGET_BAND_INDICES = (15, 17, 18, 19)  # 2k, 3.15k, 4k, 5k
 
-# Hallway Inverter A/C vs True Burner discrimination constants (offline Python rules,
-# validated on 2026-12-03 True Burner vs 2026-12-04..06 Hard Negatives before firmware port)
-AC_PWM_2K_DIP_DB = 1.75             # (l90_2k - l90_2k5) >= +1.8 dB (-0.05 float tol) -> Inverter PWM 2k harmonic
-AC_NARROW_4K_ROLL_DB = 1.95         # (l90_4k - l90_5k) >= +2.0 dB (-0.05 float tol) -> narrow 4k steep roll-off
-AC_NARROW_5K_SHOULDER_MAX_DB = 1.0  # (l90_5k - l90_2k5) <= +1.0 dB -> low 5k shoulder (vs True Burner ~+1.95 dB)
-AC_HEAVY_LOAD_63HZ_DBFS = -66.0     # Sustained l90_63 > -66.0 dBFS concurrent with 4k emergence -> outdoor AC load
-AC_HEAVY_LOAD_MIN_MINS = 5          # Consecutive minutes required for sustained 63 Hz AC load
-BURNER_MAX_CREST_4K_DB = 7.5        # Reject high-crest (LEQ - L90) non-stationary 4k bursts (wind/birds/speech)
-BURNER_MAX_CREST_2K_DB = 8.5        # Reject high-crest non-stationary 2k bursts
+# Dual-Mode Gas Burner Detector v3.2 Constants (SSoT aligned across Python / Web JS / ESP32 config.h)
+# Insect-immune 4 kHz prominence: prom_4k = l90_4k - 0.5 * (l90_2k5 + l90_10k)
+# (excludes 12.5k / 16k / 20k so nighttime insect spillover never degrades 4 kHz score)
+# 10 kHz cleaning/water background guard: l90_10k <= -80.0 dBFS (@ +33 dB)
+BURNER_MAX_10K_DBFS = -80.0         # Reject elevated 10 kHz water/domestic cleaning floor
+
+MODE_A_MIN_4K_DBFS = -81.8          # Mode A (Simmer/Mid Twin-Peak): l90_4k >= -81.8 dBFS (@ +33 dB)
+MODE_A_MIN_D4_25_DB = 2.5           # Mode A: l90_4k - l90_2k5 >= 2.5 dB
+MODE_A_MIN_PROM_4K_DB = 2.0         # Mode A: prom_4k >= 2.0 dB
+MODE_A_MIN_D2_25_DB = 1.0           # Mode A: l90_2k - l90_2k5 >= 1.0 dB (no crest_4k cap in Mode A)
+
+MODE_B_MIN_4K_DBFS = -76.5          # Mode B1 (High-fire Narrow Peak): l90_4k >= -76.5 dBFS (@ +33 dB)
+MODE_B_MIN_D4_25_DB = 5.0           # Mode B1: l90_4k - l90_2k5 >= 5.0 dB
+MODE_B_MIN_PROM_4K_DB = 5.0         # Mode B1: prom_4k >= 5.0 dB
+MODE_B_MIN_ROLL_4K_5K_DB = 1.8      # Mode B1: l90_4k - l90_5k >= 1.8 dB (rejects 3.15k-5k dawn birds)
+MODE_B_MIN_DIFF_4K_3K15_DB = 1.5    # Mode B1: l90_4k - l90_3k15 >= 1.5 dB
+MODE_B_MAX_CREST_4K_DB = 5.5        # Mode B1: crest_4k <= 5.5 dB
+MODE_B_MAX_CREST_5K_DB = 5.0        # Mode B1: crest_5k <= 5.0 dB
+
+# Mode B2 (Broadband Daytime 2k+4k) & B3 (Sustained High-Fire Roar) — causal 5-min trailing median
+# Immune to daytime 2.5 kHz fill-in / domestic appliance overlap; requires quiet 63 Hz (<= -64 dBFS)
+MODE_B_MEDIAN_WIN = 5               # Causal trailing median window (min_periods=3)
+MODE_B_MEDIAN_MIN_PERIODS = 3
+MODE_B_MAX_63_DBFS = -64.0          # Reject diesel truck / heavy motor idle at 63 Hz
+
+MODE_B_BROAD_MIN_4K_DBFS = -81.6    # Mode B2 (Broadband Daytime): s4k >= -81.6 dBFS
+MODE_B_BROAD_MIN_2K_DBFS = -83.3    # Mode B2: s2k >= -83.3 dBFS
+MODE_B_BROAD_MIN_4K_10K_DB = 3.0    # Mode B2: s4k - s10k >= 3.0 dB
+MODE_B_BROAD_MIN_2K_10K_DB = 1.5    # Mode B2: s2k - s10k >= 1.5 dB
+MODE_B_BROAD_MIN_4K_1K6_DB = 1.2    # Mode B2: s4k - s1k6 >= 1.2 dB (rejects flat traffic)
+MODE_B_BROAD_MIN_4K_2K_DB = 0.8     # Mode B2: s4k - s2k >= 0.8 dB
+MODE_B_BROAD_MAX_CREST_4K_DB = 6.0  # Mode B2: median crest_4k <= 6.0 dB
+
+MODE_B_ROAR_MIN_4K_DBFS = -77.5     # Mode B3 (Sustained Daytime Roar): s4k >= -77.5 dBFS
+MODE_B_ROAR_MIN_2K_DBFS = -83.1     # Mode B3: s2k >= -83.1 dBFS
+MODE_B_ROAR_MIN_4K_10K_DB = 5.5     # Mode B3: s4k - s10k >= 5.5 dB
+MODE_B_ROAR_MIN_4K_6K3_DB = 1.8     # Mode B3: s4k - s6k3 >= 1.8 dB
+MODE_B_ROAR_MAX_CREST_4K_DB = 5.5   # Mode B3: median crest_4k <= 5.5 dB
+
+PERSIST_MIN_HITS = 3                # Confirm Mode A / B1 when hits >= 3 minutes
+PERSIST_BROAD_MIN_HITS = 6          # Confirm Mode B2 (Broadband Daytime) when hits >= 6 minutes
+PERSIST_ROAR_MIN_HITS = 7           # Confirm Mode B3 (Sustained Roar) when hits >= 7 minutes
+PERSIST_MAX_GAP_MINS = 2            # Allow up to 2-min gap from passing vehicles (never bridges hard_reject)
+
+# Recurring Domestic Cleaning Window (Saturday 08:30-13:00 local) — report tag only (prevents ML overfitting)
+DOMESTIC_CLEANING_WEEKDAY = 5       # Monday=0 .. Saturday=5
+DOMESTIC_CLEANING_START_HM = "08:30"
+DOMESTIC_CLEANING_END_HM = "13:00"
+
+# Physical Hard Negative Rejectors (calibrated to 0 FP across 2026-12-10..19)
+HN_RAIN_MIN_RH_PCT = 96.0           # Heavy rain: rh_pct >= 96%
+HN_RAIN_MIN_1K_DBFS = -77.0         # Heavy rain broadband: l90_1k > -77 AND l90_12k5 > -74
+HN_RAIN_MIN_12K5_DBFS = -74.0
+HN_SPRAY_MIN_10K_DBFS = -72.0       # High-pressure spray: 10k > -72, 12.5k > -70, 16k > -62
+HN_SPRAY_MIN_12K5_DBFS = -70.0
+HN_SPRAY_MIN_16K_DBFS = -62.0
+HN_CICADA_DIFF_DB = 1.5             # Cicada/close bird: l90_3k15 > l90_4k + 1.5 AND l90_3k15 > -70
+HN_CICADA_MIN_3K15_DBFS = -70.0
+HN_HEAVY_AC_63_DBFS = -65.0         # Heavy AC condenser: l90_63 > -65 AND l90_250 > -74
+HN_HEAVY_AC_250_DBFS = -74.0
+HN_HEAVY_AC_1K_DBFS = -78.0
+HN_DIESEL_63_DBFS = -62.0           # Garbage truck diesel: l90_63 > -62, l90_250 < -76, crest_4k > 6.5
+HN_DIESEL_250_MAX_DBFS = -76.0
+HN_DIESEL_MIN_CREST_4K_DB = 6.5
+
+# Legacy Hallway Inverter A/C & Water Taxonomy constants (kept for backward compatibility / rejected cluster labeling)
+AC_PWM_2K_DIP_DB = 1.75
+AC_NARROW_4K_ROLL_DB = 1.95
+AC_NARROW_5K_SHOULDER_MAX_DB = 1.0
+AC_HEAVY_LOAD_63HZ_DBFS = -66.0
+AC_HEAVY_LOAD_MIN_MINS = 5
+BURNER_MAX_CREST_4K_DB = 7.5
+BURNER_MAX_CREST_2K_DB = 8.5
 
 # 3-Class Water Source Taxonomy constants (brief_rain / hose_carport_wash / overflow_basin)
 RAIN_MIN_RH_PCT = 68.0
@@ -256,6 +320,7 @@ class AcousticClassifier(ABC):
         suffixes: List[str],
         ts_dt: Optional[pd.Series] = None,
         band_offsets: Optional[np.ndarray] = None,
+        rh_pct: Optional[np.ndarray] = None,
     ) -> pd.DataFrame:
         """Return per-minute classification DataFrame with hf_alert, detect_mode, and spectral metrics."""
 
@@ -411,10 +476,61 @@ def classify_water_sources(
     }
 
 
-class RuleBasedTwinPeakClassifier(AcousticClassifier):
-    """Empirical Dual-Path Gas Burner Detector + Hallway Inverter A/C Discriminator (Python v0.5.3-rc)."""
+def detect_domestic_cleaning_window(ts_dt: Optional[pd.Series], n_rows: int = 0) -> np.ndarray:
+    """Return boolean mask flagging Saturday 08:30-13:00 recurring DOMESTIC_CLEANING_WINDOW."""
+    if ts_dt is None or len(ts_dt) == 0:
+        return np.zeros(n_rows, dtype=bool)
+    hm = ts_dt.dt.strftime("%H:%M")
+    is_sat = ts_dt.dt.weekday == DOMESTIC_CLEANING_WEEKDAY
+    in_win = (hm >= DOMESTIC_CLEANING_START_HM) & (hm <= DOMESTIC_CLEANING_END_HM)
+    return (is_sat & in_win).to_numpy(dtype=bool)
 
-    name: str = "dual_path_twin_peak_ac_guard"
+
+def _causal_rolling_median(vec: np.ndarray, win: int = MODE_B_MEDIAN_WIN, min_p: int = MODE_B_MEDIAN_MIN_PERIODS) -> np.ndarray:
+    """Exact causal trailing median matching JS and ESP32 ring-buffer implementations."""
+    return pd.Series(vec, dtype=float).rolling(win, min_periods=min_p).median().to_numpy(dtype=float)
+
+
+def _apply_gap_persistence(
+    raw_mask: np.ndarray,
+    hard_env_reject: np.ndarray,
+    ts_dt: Optional[pd.Series],
+    min_hits: int,
+    max_gap_mins: int = PERSIST_MAX_GAP_MINS,
+) -> np.ndarray:
+    """Confirm runs with >= min_hits bridging gaps <= max_gap_mins (never bridging hard_env_reject)."""
+    n_rows = len(raw_mask)
+    out = np.zeros(n_rows, dtype=bool)
+    hit_idxs = np.where(raw_mask)[0]
+    if len(hit_idxs) == 0:
+        return out
+    groups: List[List[int]] = [[int(hit_idxs[0])]]
+    for idx in hit_idxs[1:]:
+        prev_i = groups[-1][-1]
+        dt_min = (
+            (ts_dt.iloc[idx] - ts_dt.iloc[prev_i]).total_seconds() / 60.0
+            if ts_dt is not None
+            else float(idx - prev_i)
+        )
+        has_hard_between = bool(hard_env_reject[prev_i + 1 : idx].any()) if idx > prev_i + 1 else False
+        if (dt_min <= float(max_gap_mins) + 1.1) and (not has_hard_between):
+            groups[-1].append(int(idx))
+        else:
+            groups.append([int(idx)])
+    for g in groups:
+        if len(g) >= min_hits:
+            for i_g in g:
+                out[i_g] = True
+    return out
+
+
+class RuleBasedTwinPeakClassifier(AcousticClassifier):
+    """Dual-Mode Gas Burner Detector v3.2 (Mode A Twin-Peak Simmer/Mid + Mode B High-Fire Peak &
+    Causal-5m Broadband Daytime/Roar) with 10 kHz cleaning-floor guard, insect-immune prominence,
+    and 5 physical Hard Negative rejectors.
+    """
+
+    name: str = "dual_mode_burner_v32"
 
     def predict_minutes(
         self,
@@ -424,112 +540,187 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         suffixes: List[str],
         ts_dt: Optional[pd.Series] = None,
         band_offsets: Optional[np.ndarray] = None,
+        rh_pct: Optional[np.ndarray] = None,
     ) -> pd.DataFrame:
-        n_rows = l90_mat.shape[0]
+        n_rows, n_bands = l90_mat.shape
         raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
         ex = raw_l90_mat - floor_mat
 
-        core_peak_l90 = np.maximum(l90_mat[:, 17], l90_mat[:, 18])
-        core_peak_ex = np.maximum(ex[:, 17], ex[:, 18])
-        hf_ref_l90 = 0.5 * (l90_mat[:, 22] + l90_mat[:, 23])
-        hf_ref_ex = 0.5 * (ex[:, 22] + ex[:, 23])
-        hump_vs_hf = core_peak_l90 - hf_ref_l90
-        hump_vs_6k3 = core_peak_l90 - l90_mat[:, 20]
-        dip_4k_2k5 = l90_mat[:, 18] - l90_mat[:, 16]
-        dip_2k_2k5 = l90_mat[:, 15] - l90_mat[:, 16]
-        roll_4k_5k = l90_mat[:, 18] - l90_mat[:, 19]
+        # Normalize absolute dBFS thresholds against the +33 dB / 0 cal reference floor
+        base_ref = ANECHOIC_FLOOR_DBFS_26_G33[:n_bands]
+        shift_vec = floor_mat[:, 18] - base_ref[18]
+        l90_ref = raw_l90_mat - shift_vec[:, None]
 
-        # Hallway Inverter A/C & non-stationary transient rejection layer
-        ac_info = classify_hallway_inverter_ac(l90_mat, leq_mat, ex)
-        ac_reject = ac_info["ac_reject"]
-        hard_ac_reject = ac_info["hard_ac_reject"]
+        # Insect-immune 4 kHz prominence (2.5 kHz & 10 kHz reference; excludes 12.5k/16k/20k night insects)
+        d4_25 = l90_mat[:, 18] - l90_mat[:, 16]
+        d2_25 = l90_mat[:, 15] - l90_mat[:, 16]
+        prom_4k = l90_mat[:, 18] - 0.5 * (l90_mat[:, 16] + l90_mat[:, 22])
+        roll_45 = l90_mat[:, 18] - l90_mat[:, 19]
+        diff_4_315 = l90_mat[:, 18] - l90_mat[:, 17]
+        crest_4k = leq_mat[:, 18] - l90_mat[:, 18]
+        crest_5k = leq_mat[:, 19] - l90_mat[:, 19]
+        core_peak_l90 = np.maximum(l90_mat[:, 18], l90_mat[:, 19])
+        core_peak_ex = np.maximum(ex[:, 18], ex[:, 19])
+        hf_ref_l90 = 0.5 * (l90_mat[:, 16] + l90_mat[:, 22])
 
-        # Path A: Clean Gas Burner (burner_clean), gated by ~ac_reject
-        raw_clean = (
-            (core_peak_ex >= BURNER_MIN_EMERG_DB)
-            & (ex[:, 18] >= BURNER_MIN_4K_EMERG_DB)
-            & (ex[:, 15] >= BURNER_MIN_2K_EMERG_DB)
-            & (dip_4k_2k5 >= BURNER_MIN_DIP_4K_2K5_DB)
-            & (roll_4k_5k >= BURNER_MIN_ROLL_4K_5K_DB)
-            & (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB)
-            & (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB)
-            & (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB)
-            & (~ac_reject)
+        rh_arr = (
+            np.asarray(rh_pct, dtype=float)
+            if rh_pct is not None and len(rh_pct) == n_rows
+            else np.full(n_rows, np.nan, dtype=float)
         )
 
-        # Path B: Water-Masked Gas Burner (burner_water_masked), gated by ~ac_reject
-        raw_wm = (
-            (ex[:, 18] >= BURNER_WM_MIN_4K_EMERG_DB)
-            & (ex[:, 15] >= BURNER_WM_MIN_2K_EMERG_DB)
-            & (dip_2k_2k5 >= BURNER_WM_MIN_DIP_2K_2K5_DB)
-            & (dip_4k_2k5 >= BURNER_WM_MIN_DIP_4K_2K5_DB)
-            & (roll_4k_5k >= BURNER_WM_MIN_ROLL_4K_5K_DB)
-            & (hump_vs_hf >= BURNER_WM_MIN_HUMP_HF_DB)
-            & (hf_ref_ex <= BURNER_WM_MAX_HF_REF_EX_DB)
-            & (~ac_reject)
+        # Physical Hard Negative Rejectors
+        heavy_rain = (np.isfinite(rh_arr) & (rh_arr >= HN_RAIN_MIN_RH_PCT)) | (
+            (l90_ref[:, 12] > HN_RAIN_MIN_1K_DBFS) & (l90_ref[:, 23] > HN_RAIN_MIN_12K5_DBFS)
+        )
+        if n_bands >= 26:
+            water_spray = (
+                (l90_ref[:, 23] > HN_SPRAY_MIN_12K5_DBFS)
+                & (l90_ref[:, 24] > HN_SPRAY_MIN_16K_DBFS)
+                & (l90_ref[:, 22] > HN_SPRAY_MIN_10K_DBFS)
+            )
+        else:
+            water_spray = (l90_ref[:, 23] > HN_SPRAY_MIN_12K5_DBFS) & (l90_ref[:, 22] > HN_SPRAY_MIN_10K_DBFS)
+
+        cicada_3k15 = (l90_mat[:, 17] > l90_mat[:, 18] + HN_CICADA_DIFF_DB) & (
+            l90_ref[:, 17] > HN_CICADA_MIN_3K15_DBFS
+        )
+        heavy_ac = (l90_ref[:, 0] > HN_HEAVY_AC_63_DBFS) & (l90_ref[:, 6] > HN_HEAVY_AC_250_DBFS)
+        heavy_ac_strict = heavy_ac & (l90_ref[:, 12] > HN_HEAVY_AC_1K_DBFS)
+        diesel_truck = (
+            (l90_ref[:, 0] > HN_DIESEL_63_DBFS)
+            & (l90_ref[:, 6] < HN_DIESEL_250_MAX_DBFS)
+            & (crest_4k > HN_DIESEL_MIN_CREST_4K_DB)
         )
 
-        raw_hits = raw_clean | raw_wm
+        hard_env_reject = heavy_rain | water_spray | cicada_3k15 | heavy_ac | diesel_truck
+        clean_10k_floor = l90_ref[:, 22] <= BURNER_MAX_10K_DBFS
 
-        alerts = np.zeros(n_rows, dtype=bool)
-        detect_modes: List[str] = []
+        # Mode A: Simmer / Mid-fire Twin-Peak (2 kHz + 4 kHz steady L90; NO crest_4k cap; 10 kHz <= -80 dBFS)
+        mode_a = (
+            (l90_ref[:, 18] >= MODE_A_MIN_4K_DBFS)
+            & (d4_25 >= MODE_A_MIN_D4_25_DB)
+            & (prom_4k >= MODE_A_MIN_PROM_4K_DB)
+            & (d2_25 >= MODE_A_MIN_D2_25_DB)
+            & clean_10k_floor
+            & (~hard_env_reject)
+        )
+
+        # Mode B1: High-fire Narrow Peak (1-min fast path)
+        mode_b_peak = (
+            (l90_ref[:, 18] >= MODE_B_MIN_4K_DBFS)
+            & (d4_25 >= MODE_B_MIN_D4_25_DB)
+            & (prom_4k >= MODE_B_MIN_PROM_4K_DB)
+            & (roll_45 >= MODE_B_MIN_ROLL_4K_5K_DB)
+            & (diff_4_315 >= MODE_B_MIN_DIFF_4K_3K15_DB)
+            & (crest_4k <= MODE_B_MAX_CREST_4K_DB)
+            & (crest_5k <= MODE_B_MAX_CREST_5K_DB)
+            & clean_10k_floor
+            & (~hard_env_reject)
+        )
+
+        # Mode B2 (Broadband Daytime 2k+4k) & B3 (Sustained High-Fire Roar) via causal 5-min trailing median
+        s4 = _causal_rolling_median(l90_ref[:, 18])
+        s2 = _causal_rolling_median(l90_ref[:, 15])
+        s16 = _causal_rolling_median(l90_ref[:, 14])
+        s63 = _causal_rolling_median(l90_ref[:, 20])
+        s10 = _causal_rolling_median(l90_ref[:, 22])
+        s_cr4 = _causal_rolling_median(crest_4k)
+        lf_ok = l90_ref[:, 0] <= MODE_B_MAX_63_DBFS
+        med_ok = np.isfinite(s4) & np.isfinite(s2) & np.isfinite(s16) & np.isfinite(s63) & np.isfinite(s10) & np.isfinite(s_cr4)
+
+        mode_b_broad = (
+            med_ok
+            & (s4 >= MODE_B_BROAD_MIN_4K_DBFS)
+            & (s2 >= MODE_B_BROAD_MIN_2K_DBFS)
+            & ((s4 - s10) >= MODE_B_BROAD_MIN_4K_10K_DB)
+            & ((s2 - s10) >= MODE_B_BROAD_MIN_2K_10K_DB)
+            & ((s4 - s16) >= MODE_B_BROAD_MIN_4K_1K6_DB)
+            & ((s4 - s2) >= MODE_B_BROAD_MIN_4K_2K_DB)
+            & (s_cr4 <= MODE_B_BROAD_MAX_CREST_4K_DB)
+            & lf_ok
+            & clean_10k_floor
+            & (~hard_env_reject)
+        )
+
+        mode_b_roar = (
+            med_ok
+            & (s4 >= MODE_B_ROAR_MIN_4K_DBFS)
+            & (s2 >= MODE_B_ROAR_MIN_2K_DBFS)
+            & ((s4 - s10) >= MODE_B_ROAR_MIN_4K_10K_DB)
+            & ((s4 - s63) >= MODE_B_ROAR_MIN_4K_6K3_DB)
+            & (s_cr4 <= MODE_B_ROAR_MAX_CREST_4K_DB)
+            & lf_ok
+            & clean_10k_floor
+            & (~hard_env_reject)
+        )
+
+        mode_b_any = mode_b_peak | mode_b_broad | mode_b_roar
+        raw_hits = mode_a | mode_b_any
+
+        # Persistence Filter:
+        #   - Mode A / B1 (fast path): >= 3 hits, gap <= 2 min
+        #   - Mode B2 (Broadband Daytime): >= 6 hits, gap <= 2 min
+        #   - Mode B3 (Sustained Roar): >= 7 hits, gap <= 2 min
+        al_ab = _apply_gap_persistence(mode_a | mode_b_peak, hard_env_reject, ts_dt, PERSIST_MIN_HITS)
+        al_broad = _apply_gap_persistence(mode_b_broad, hard_env_reject, ts_dt, PERSIST_BROAD_MIN_HITS)
+        al_roar = _apply_gap_persistence(mode_b_roar, hard_env_reject, ts_dt, PERSIST_ROAR_MIN_HITS)
+
+        alerts = al_ab | al_broad | al_roar
+        is_high_fire = alerts & ((al_ab & mode_b_peak) | al_roar | (al_broad & (~(al_ab & mode_a))))
+        detect_modes: List[str] = [
+            "high_fire" if is_high_fire[i] else ("simmer_mid" if alerts[i] else "none")
+            for i in range(n_rows)
+        ]
+        dom_clean_win = detect_domestic_cleaning_window(ts_dt, n_rows=n_rows)
+
         peak_bands: List[str] = []
         prom_vals = np.zeros(n_rows, dtype=float)
         emerg_vals = np.zeros(n_rows, dtype=float)
         crest_vals = np.zeros(n_rows, dtype=float)
         peak_l90_vals = np.zeros(n_rows, dtype=float)
-
-        consec_mins = 0
-        grace_used = 0
-        alert_active = False
-        last_mode = "none"
+        reject_reasons: List[str] = []
 
         for i in range(n_rows):
-            if ts_dt is not None and i > 0:
-                dt_min = (ts_dt.iloc[i] - ts_dt.iloc[i - 1]).total_seconds() / 60.0
-                if dt_min > 2.5:
-                    alert_active = False
-                    consec_mins = 0
-                    grace_used = 0
-                    last_mode = "none"
-
-            if raw_hits[i]:
-                consec_mins = min(255, consec_mins + 1)
-                grace_used = 0
-                last_mode = "clean" if raw_clean[i] else "water_masked"
-                if consec_mins >= BURNER_MIN_CONSEC_MINS:
-                    alert_active = True
-            elif (
-                alert_active
-                and grace_used < BURNER_GRACE_DIP_MINS
-                and core_peak_ex[i] >= BURNER_MIN_EMERG_DB
-                and not hard_ac_reject[i]
-            ):
-                grace_used += 1
-            else:
-                alert_active = False
-                consec_mins = 0
-                grace_used = 0
-                last_mode = "none"
-
             dom_b = TARGET_BAND_INDICES[int(np.argmax(ex[i, TARGET_BAND_INDICES]))]
-            alerts[i] = alert_active
-            detect_modes.append(last_mode if alert_active else "none")
             peak_bands.append(suffixes[dom_b])
-            prom_vals[i] = float(hump_vs_hf[i])
+            prom_vals[i] = float(prom_4k[i])
             emerg_vals[i] = float(core_peak_ex[i])
-            crest_vals[i] = float(leq_mat[i, dom_b] - l90_mat[i, dom_b])
+            crest_vals[i] = float(crest_4k[i])
             peak_l90_vals[i] = float(core_peak_l90[i])
+
+            rparts: List[str] = []
+            if heavy_rain[i]:
+                rparts.append("heavy_rain")
+            if water_spray[i]:
+                rparts.append("water_spray")
+            if cicada_3k15[i]:
+                rparts.append("cicada_3k15")
+            if heavy_ac[i]:
+                rparts.append("heavy_ac")
+            if diesel_truck[i]:
+                rparts.append("diesel_truck")
+            if not clean_10k_floor[i]:
+                rparts.append("hf10k_water_floor")
+            if crest_4k[i] > MODE_B_MAX_CREST_4K_DB:
+                rparts.append("high_crest")
+            reject_reasons.append("+".join(rparts) if rparts else "none")
 
         return pd.DataFrame(
             {
                 "hf_alert": alerts,
                 "detect_mode": detect_modes,
-                "raw_burner_clean": raw_clean,
-                "raw_burner_wm": raw_wm,
+                "raw_burner_clean": mode_a,
+                "raw_burner_wm": mode_b_any,
                 "raw_burner_hit": raw_hits,
-                "hallway_inverter_ac": ac_info["is_hallway_ac"] & (~alerts),
-                "ac_reject_reason": ac_info["ac_reject_reason"],
+                "domestic_cleaning_window": dom_clean_win,
+                "hallway_inverter_ac": heavy_ac_strict & (~alerts),
+                "hard_neg_heavy_rain": heavy_rain,
+                "hard_neg_water_spray": water_spray,
+                "hard_neg_cicada_3k15": cicada_3k15,
+                "hard_neg_heavy_ac": heavy_ac_strict,
+                "hard_neg_diesel_truck": diesel_truck,
+                "ac_reject_reason": np.array(reject_reasons, dtype=object),
                 "hf_band": peak_bands,
                 "hf_prom_db": prom_vals,
                 "hf_emerg_db": emerg_vals,
@@ -548,6 +739,7 @@ def detect_hf_minutes(
     ts_dt: Optional[pd.Series] = None,
     band_offsets: Optional[np.ndarray] = None,
     classifier: Optional[AcousticClassifier] = None,
+    rh_pct: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
     """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier)."""
     clf = classifier if classifier is not None else RuleBasedTwinPeakClassifier()
@@ -558,6 +750,7 @@ def detect_hf_minutes(
         suffixes=suffixes,
         ts_dt=ts_dt,
         band_offsets=band_offsets,
+        rh_pct=rh_pct,
     )
 
 
@@ -688,7 +881,8 @@ def detect_outdoor_session(
                 else 0.0
             )
             chg_note = _charge_to_discharge_note(int(r_idx))
-            if d_bb >= 4.0 or d_100 >= 6.0 or d_rh >= 12.0:
+            morning_rh_move = (d_rh >= 12.0) and (ts.iloc[int(r_idx)].hour < 14)
+            if d_bb >= 4.0 or d_100 >= 6.0 or morning_rh_move:
                 parts = [f"reboot@+{d_bb:.1f}dB bb", f"+{d_100:.1f}dB 100Hz"]
                 if has_env and d_rh >= 8.0:
                     parts.append(f"+{d_rh:.0f}%RH")
@@ -879,15 +1073,16 @@ def cluster_hf_episodes(
         sub = df.iloc[idxs]
         dom_band = str(sub["hf_band"].mode().iloc[0])
         b_idx = band_to_i[dom_band]
-        modes = sub["detect_mode"].tolist() if "detect_mode" in sub.columns else ["clean"] * len(idxs)
-        n_clean = sum(1 for m in modes if m == "clean")
-        n_wm = sum(1 for m in modes if m == "water_masked")
+        modes = sub["detect_mode"].tolist() if "detect_mode" in sub.columns else ["simmer_mid"] * len(idxs)
+        n_clean = sum(1 for m in modes if m in ("simmer_mid", "clean"))
+        n_wm = sum(1 for m in modes if m in ("high_fire", "water_masked"))
+        has_v3 = any(m in ("simmer_mid", "high_fire") for m in modes)
         if n_clean > 0 and n_wm > 0:
             ep_mode = "mixed"
         elif n_wm > 0:
-            ep_mode = "water_masked"
+            ep_mode = "high_fire" if has_v3 else "water_masked"
         else:
-            ep_mode = "clean"
+            ep_mode = "simmer_mid" if has_v3 else "clean"
 
         dom_l90 = l90_mat[idxs, b_idx]
         dom_delta = dom_l90 - quiet_vec[b_idx]

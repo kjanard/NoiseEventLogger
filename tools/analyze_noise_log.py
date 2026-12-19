@@ -40,6 +40,7 @@ from acoustic_classifier import (  # noqa: E402
     BAND_SUFFIXES_26,
     BURNER_GRACE_DIP_MINS,
     BURNER_MAX_HF_SPRAY_EX_DB,
+    BURNER_MAX_10K_DBFS,
     BURNER_MIN_2K_EMERG_DB,
     BURNER_MIN_4K_EMERG_DB,
     BURNER_MIN_CONSEC_MINS,
@@ -55,11 +56,41 @@ from acoustic_classifier import (  # noqa: E402
     BURNER_WM_MIN_DIP_4K_2K5_DB,
     BURNER_WM_MIN_HUMP_HF_DB,
     BURNER_WM_MIN_ROLL_4K_5K_DB,
+    DOMESTIC_CLEANING_END_HM,
+    DOMESTIC_CLEANING_START_HM,
     EPISODE_COLUMNS,
     IEC_A_WEIGHT_DB_26,
     MASKING_6K3_EX_DB,
     MASKING_HF_REF_EX_DB,
     MASKING_MIN_CONSEC_MINS,
+    MODE_A_MIN_4K_DBFS,
+    MODE_A_MIN_D2_25_DB,
+    MODE_A_MIN_D4_25_DB,
+    MODE_A_MIN_PROM_4K_DB,
+    MODE_B_BROAD_MAX_CREST_4K_DB,
+    MODE_B_BROAD_MIN_2K_10K_DB,
+    MODE_B_BROAD_MIN_2K_DBFS,
+    MODE_B_BROAD_MIN_4K_10K_DB,
+    MODE_B_BROAD_MIN_4K_1K6_DB,
+    MODE_B_BROAD_MIN_4K_2K_DB,
+    MODE_B_BROAD_MIN_4K_DBFS,
+    MODE_B_MAX_63_DBFS,
+    MODE_B_MAX_CREST_4K_DB,
+    MODE_B_MAX_CREST_5K_DB,
+    MODE_B_MIN_4K_DBFS,
+    MODE_B_MIN_D4_25_DB,
+    MODE_B_MIN_DIFF_4K_3K15_DB,
+    MODE_B_MIN_PROM_4K_DB,
+    MODE_B_MIN_ROLL_4K_5K_DB,
+    MODE_B_ROAR_MAX_CREST_4K_DB,
+    MODE_B_ROAR_MIN_2K_DBFS,
+    MODE_B_ROAR_MIN_4K_10K_DB,
+    MODE_B_ROAR_MIN_4K_6K3_DB,
+    MODE_B_ROAR_MIN_4K_DBFS,
+    PERSIST_BROAD_MIN_HITS,
+    PERSIST_MAX_GAP_MINS,
+    PERSIST_MIN_HITS,
+    PERSIST_ROAR_MIN_HITS,
     TARGET_BAND_INDICES,
     AcousticClassifier,
     HfEpisode,
@@ -71,6 +102,7 @@ from acoustic_classifier import (  # noqa: E402
     cluster_hf_episodes,
     compute_dew_point_c,
     compute_spectral_a_weighted,
+    detect_domestic_cleaning_window,
     detect_hf_minutes,
     detect_outdoor_session,
     extract_valid_env,
@@ -233,13 +265,16 @@ def plot_executive_summary(
         else np.where(df_win["hf_alert"].to_numpy(dtype=bool), "clean", "none")
     )
     total_active = sum(ep.active_min for ep in episodes)
-    total_clean_min = int((modes_arr == "clean").sum())
-    total_wm_min = int((modes_arr == "water_masked").sum())
+    has_v3_modes = bool(np.isin(modes_arr, ("simmer_mid", "high_fire")).any())
+    total_mode_a = int(np.isin(modes_arr, ("simmer_mid", "clean")).sum())
+    total_mode_b = int(np.isin(modes_arr, ("high_fire", "water_masked")).sum())
     if total_active > 0:
-        if total_wm_min > 0:
-            target_sub = f"{len(episodes)} ep  |  Clean {total_clean_min}m · Water-Masked {total_wm_min}m"
+        lbl_a = "Mode A" if has_v3_modes else "Clean"
+        lbl_b = "Mode B" if has_v3_modes else "Water-Masked"
+        if total_mode_b > 0:
+            target_sub = f"{len(episodes)} ep  |  {lbl_a} {total_mode_a}m · {lbl_b} {total_mode_b}m"
         else:
-            target_sub = f"{len(episodes)} episode(s)  |  Clean {total_clean_min}m"
+            target_sub = f"{len(episodes)} episode(s)  |  {lbl_a} {total_mode_a}m"
     else:
         target_sub = "0 episodes  |  0 min confirmed burner"
 
@@ -377,9 +412,9 @@ def plot_executive_summary(
     # --- (b) 7-Lane Event Swimlane / Gantt Timeline ---
     ax_gantt = fig.add_subplot(gs[0])
     lane_specs = [
-        ("TARGET: Gas Burner\n(Clean, 2–5 kHz)", "TARGET_CLEAN", "#c0392b", 0.54),
-        ("TARGET: Burner + Water\nOverlap (Twin-Peak)", "TARGET_WM", "#e67e22", 0.54),
-        ("Hallway Inverter A/C\n(2k/4k PWM / 63Hz)", "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", "#6c5ce7", 0.44),
+        ("TARGET: Gas Burner\n(Mode A: 2k+4k)", "TARGET_CLEAN", "#c0392b", 0.54),
+        ("TARGET: High-Fire Peak\n(Mode B: 3.15–5 kHz)", "TARGET_WM", "#e67e22", 0.54),
+        ("Heavy A/C Condenser\n(63 & 250 Hz Load)", "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", "#6c5ce7", 0.44),
         ("Water / Rain / Hose /\nOverflow Basin", "WATER_LANE", "#0097a7", 0.44),
         ("Low-Freq Traffic / A/C /\nPump (63–250 Hz)", "Low-Freq Traffic / A/C / Pump (63–250 Hz)", "#b7950b", 0.44),
         ("Crickets (8 kHz)", "Nighttime 8 kHz Insect Tones (Crickets)", "#8d6e63", 0.44),
@@ -468,8 +503,8 @@ def plot_executive_summary(
 
     min_bar_days = max(3.5 / 1440.0, span_num * 0.004)
 
-    def plot_mode_segments(mode_val: str, y_lane: float, face_c: str, edge_c: str, h_bar: float) -> None:
-        m_idx = np.where(modes_arr == mode_val)[0]
+    def plot_mode_segments(mode_vals: Tuple[str, ...], y_lane: float, face_c: str, edge_c: str, h_bar: float) -> None:
+        m_idx = np.where(np.isin(modes_arr, mode_vals))[0]
         if len(m_idx) == 0:
             return
         segs: List[List[int]] = [[int(m_idx[0])]]
@@ -495,8 +530,8 @@ def plot_executive_summary(
                 zorder=3,
             )
 
-    plot_mode_segments("clean", y_positions[0], "#c0392b", "#7b241c", lane_specs[0][3])
-    plot_mode_segments("water_masked", y_positions[1], "#e67e22", "#a04000", lane_specs[1][3])
+    plot_mode_segments(("simmer_mid", "clean"), y_positions[0], "#c0392b", "#7b241c", lane_specs[0][3])
+    plot_mode_segments(("high_fire", "water_masked"), y_positions[1], "#e67e22", "#a04000", lane_specs[1][3])
 
     used_tiers = 0
     if episodes:
@@ -510,7 +545,7 @@ def plot_executive_summary(
             t0 = mdates.date2num(ep.start_ts)
             t1 = mdates.date2num(ep.end_ts + pd.Timedelta(seconds=60))
             ep_centers.append(0.5 * (t0 + t1))
-            tag = " WM" if ep.detect_mode == "water_masked" else (" Mix" if ep.detect_mode == "mixed" else "")
+            tag = " HF" if ep.detect_mode == "high_fire" else (" WM" if ep.detect_mode == "water_masked" else (" Mix" if ep.detect_mode == "mixed" else ""))
             ep_labels.append(
                 f"{ep.code} {ep.start_ts.strftime('%H:%M')}–{ep.end_ts.strftime('%H:%M')} ({ep.active_min}m{tag}, +{ep.max_delta_quiet_db:.0f}dB)"
             )
@@ -527,7 +562,7 @@ def plot_executive_summary(
         )
         used_tiers = max(t for _, t in placed) + 1
         for ep, xc, txt, (xt, tier) in zip(ep_objs, ep_centers, ep_labels, placed):
-            is_wm = ep.detect_mode == "water_masked"
+            is_wm = ep.detect_mode in ("high_fire", "water_masked")
             y_anchor = (y_positions[1] + 0.27) if is_wm else (y_positions[0] + 0.27)
             y_txt = y_positions[0] + 0.46 + (tier * 0.68)
             txt_c = "#a04000" if is_wm else "#922b21"
@@ -719,8 +754,8 @@ def plot_executive_summary(
     )
 
     # Highlight ONLY Confirmed Burner episodes in vivid Dark Red (Clean) / Orange (Water-Masked) + subtle Green Hump
-    def plot_confirmed_segments(mode_val: str, line_c: str, lbl_txt: str) -> None:
-        m_idx = np.where(modes_arr == mode_val)[0]
+    def plot_confirmed_segments(mode_vals: Tuple[str, ...], line_c: str, lbl_txt: str) -> None:
+        m_idx = np.where(np.isin(modes_arr, mode_vals))[0]
         if len(m_idx) == 0:
             return
         segs: List[List[int]] = [[int(m_idx[0])]]
@@ -745,8 +780,8 @@ def plot_executive_summary(
                 zorder=5,
             )
 
-    plot_confirmed_segments("clean", "#c0392b", "Burner 4 kHz (Clean)")
-    plot_confirmed_segments("water_masked", "#e67e22", "Burner 4 kHz (Water-Masked)")
+    plot_confirmed_segments(("simmer_mid", "clean"), "#c0392b", "Burner 4 kHz (Mode A)")
+    plot_confirmed_segments(("high_fire", "water_masked"), "#e67e22", "Burner 4 kHz (Mode B)")
 
     if alert_mask.any():
         hump_conf = np.where(alert_mask, hump_smooth, np.nan)
@@ -763,14 +798,14 @@ def plot_executive_summary(
     lbl_clean_done = False
     lbl_wm_done = False
     for ep in episodes:
-        is_wm = ep.detect_mode == "water_masked"
+        is_wm = ep.detect_mode in ("high_fire", "water_masked")
         if is_wm:
             ep_c = "#e67e22"
-            ep_lbl = "Water-Masked Episode" if not lbl_wm_done else None
+            ep_lbl = "Mode B / High-Fire Episode" if not lbl_wm_done else None
             lbl_wm_done = True
         else:
             ep_c = "#e74c3c"
-            ep_lbl = "Clean / Mixed Episode" if not lbl_clean_done else None
+            ep_lbl = "Mode A / Mixed Episode" if not lbl_clean_done else None
             lbl_clean_done = True
         ax_trend.axvspan(
             ep.start_ts,
@@ -1129,7 +1164,7 @@ def plot_evidence_spectrogram(
     if len(alert_idx) > 0:
         for i_a in alert_idx:
             t_a = ts_num[i_a]
-            c_tick = "#e67e22" if modes_col[i_a] == "water_masked" else "#c0392b"
+            c_tick = "#e67e22" if modes_col[i_a] in ("high_fire", "water_masked") else "#c0392b"
             ax1.barh(top_strip_y, min_w, left=t_a, height=0.85, color=c_tick, edgecolor="none", alpha=0.95, zorder=5)
 
     for ep in episodes:
@@ -1145,7 +1180,7 @@ def plot_evidence_spectrogram(
         ep_centers = [0.5 * (mdates.date2num(episodes[k].start_ts) + mdates.date2num(episodes[k].end_ts)) for k in keep_idx]
         ep_labels = [
             f"{episodes[k].code} {episodes[k].start_ts.strftime('%H:%M')}–{episodes[k].end_ts.strftime('%H:%M')} ({episodes[k].active_min}m"
-            + (" WM)" if episodes[k].detect_mode == "water_masked" else (" Mix)" if episodes[k].detect_mode == "mixed" else ")"))
+            + (" HF)" if episodes[k].detect_mode == "high_fire" else (" WM)" if episodes[k].detect_mode == "water_masked" else (" Mix)" if episodes[k].detect_mode == "mixed" else ")")))
             for k in keep_idx
         ]
         placed = layout_non_overlapping_callouts(
@@ -1160,7 +1195,7 @@ def plot_evidence_spectrogram(
         )
         used_spec_tiers = max(t for _, t in placed) + 1
         for k, xc, lbl, (xt, tier) in zip(keep_idx, ep_centers, ep_labels, placed):
-            is_wm = episodes[k].detect_mode == "water_masked"
+            is_wm = episodes[k].detect_mode in ("high_fire", "water_masked")
             y_box = n_bands + 1.40 + (tier * 1.85)
             arr_c = "#d35400" if is_wm else "#c0392b"
             # Draw leader line behind callout boxes (zorder=4) and box text in front (zorder=7)
@@ -1379,25 +1414,32 @@ def write_markdown_report(
             lines.append(
                 f"- **การตรวจสอบคุณภาพตำแหน่งวางไมค์ (Placement QA — `high_local_hf_masking`):** ปกติ (`{masking.total_mins}` นาที, `{masking.pct_window:.1f}%`)"
             )
+    dom_clean_mask = detect_domestic_cleaning_window(df_win["ts_dt"], n_rows=len(df_win))
+    if dom_clean_mask.any():
+        dc_mins = int(dom_clean_mask.sum())
+        dc_alerts = int((dom_clean_mask & df_win["hf_alert"].to_numpy(dtype=bool)).sum())
+        lines.append(
+            f"- **ช่วงแม่บ้านทำความสะอาดประจำวันเสาร์ (`DOMESTIC_CLEANING_WINDOW`):** วันเสาร์ `{DOMESTIC_CLEANING_START_HM}`–`{DOMESTIC_CLEANING_END_HM}` "
+            f"(`{dc_mins}` นาทีในไฟล์, ตรวจพบ alert ช่วงนี้ `{dc_alerts}` นาที) — อาจมีเสียงปั๊มน้ำ/ฉีดน้ำล้างลาน/อุปกรณ์ทำความสะอาดปะปน; **ห้ามนำช่วงนี้ไปจูนเกณฑ์เตาฟู่ (ป้องกัน Overfitting)**"
+        )
     lines.append("")
     lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
-        f"> เกณฑ์ตรวจจับ **Dual-Path Twin-Peak (`v0.5.2` SSoT ตรงกับ `config.h`)** — เข้าเงื่อนไข **Path A OR Path B** ต่อเนื่อง `>= {BURNER_MIN_CONSEC_MINS}` นาที (grace dip `{BURNER_GRACE_DIP_MINS}` นาทีเมื่อ `core_peak_ex >= {BURNER_MIN_EMERG_DB:.1f} dB`):"
+        f"> เกณฑ์ตรวจจับ **Dual-Mode Gas Burner (`v3.2` SSoT ตรงกับ `config.h` และ Web Dashboard)** — ใช้ `prom_4k = l90_4k - 0.5*(l90_2k5 + l90_10k)` (ไม่ถูกรบกวนจากแมลง 16 kHz) ร่วมกับเงื่อนไขกันพื้นน้ำ/ทำความสะอาด `l90_10k <= {BURNER_MAX_10K_DBFS:.1f} dBFS` และตัวคัดออกทางฟิสิกส์ 5 ชนิด (ฝนตกหนัก, ฉีดน้ำแรงดันสูง, จั๊กจั่น 3.15 kHz, คอยล์ร้อนแอร์หนัก, รถขยะดีเซล):"
     )
     lines.append(
-        f"> - **Path A (`clean`):** `core_peak_ex >= {BURNER_MIN_EMERG_DB:.1f}`, `ex_4k >= {BURNER_MIN_4K_EMERG_DB:.1f}`, `ex_2k >= {BURNER_MIN_2K_EMERG_DB:.1f}`, "
-        f"`4k - 2.5k >= {BURNER_MIN_DIP_4K_2K5_DB:.1f}`, `4k - 5k >= {BURNER_MIN_ROLL_4K_5K_DB:.1f}`, `hump_vs_hf >= {BURNER_MIN_HUMP_HF_DB:.1f}`, "
-        f"`hump_vs_6k3 >= {BURNER_MIN_HUMP_6K3_DB:.1f}`, `hf_ref_ex <= {BURNER_MAX_HF_SPRAY_EX_DB:.1f} dB`"
+        f"> - **Mode A (`simmer_mid` — Twin-Peak 2k+4k, persist ≥ `{PERSIST_MIN_HITS}`m, gap ≤ `{PERSIST_MAX_GAP_MINS}`m):** `l90_4k >= {MODE_A_MIN_4K_DBFS:.1f}`, `4k - 2.5k >= {MODE_A_MIN_D4_25_DB:.1f}`, `prom_4k >= {MODE_A_MIN_PROM_4K_DB:.1f}`, `2k - 2.5k >= {MODE_A_MIN_D2_25_DB:.1f} dB` (ไม่จำกัด crest เพื่อไม่ให้รถ/นกผ่านชั่วคราวตัดนาทีต้มจริง)"
     )
     lines.append(
-        f"> - **Path B (`water_masked` — ซ้อนเสียงน้ำพุ/อ่างน้ำล้น):** `ex_4k >= {BURNER_WM_MIN_4K_EMERG_DB:.1f}`, `ex_2k >= {BURNER_WM_MIN_2K_EMERG_DB:.1f}`, "
-        f"`2k - 2.5k >= {BURNER_WM_MIN_DIP_2K_2K5_DB:.1f}`, `4k - 2.5k >= {BURNER_WM_MIN_DIP_4K_2K5_DB:.1f}`, `4k - 5k >= {BURNER_WM_MIN_ROLL_4K_5K_DB:.1f}`, "
-        f"`hump_vs_hf >= {BURNER_WM_MIN_HUMP_HF_DB:.1f}`, `hf_ref_ex <= {BURNER_WM_MAX_HF_REF_EX_DB:.1f} dB`"
+        f"> - **Mode B (`high_fire` — High-Fire Peak / Causal-5m Broadband Daytime):** "
+        f"(B1 Peak ≥ `{PERSIST_MIN_HITS}`m: `4k >= {MODE_B_MIN_4K_DBFS:.1f}`, `4k-2.5k >= {MODE_B_MIN_D4_25_DB:.1f}`, `prom_4k >= {MODE_B_MIN_PROM_4K_DB:.1f}`, `4k-5k >= {MODE_B_MIN_ROLL_4K_5K_DB:.1f}`, `4k-3.15k >= {MODE_B_MIN_DIFF_4K_3K15_DB:.1f}`, `cr4 <= {MODE_B_MAX_CREST_4K_DB:.1f}`, `cr5 <= {MODE_B_MAX_CREST_5K_DB:.1f}`) OR "
+        f"(B2 Broadband 5m-median ≥ `{PERSIST_BROAD_MIN_HITS}`m: `s4k >= {MODE_B_BROAD_MIN_4K_DBFS:.1f}`, `s2k >= {MODE_B_BROAD_MIN_2K_DBFS:.1f}`, `s4k-s10k >= {MODE_B_BROAD_MIN_4K_10K_DB:.1f}`, `s2k-s10k >= {MODE_B_BROAD_MIN_2K_10K_DB:.1f}`, `s4k-s1k6 >= {MODE_B_BROAD_MIN_4K_1K6_DB:.1f}`, `s4k-s2k >= {MODE_B_BROAD_MIN_4K_2K_DB:.1f}`, `cr4 <= {MODE_B_BROAD_MAX_CREST_4K_DB:.1f}`, `l90_63 <= {MODE_B_MAX_63_DBFS:.1f}`) OR "
+        f"(B3 Sustained Roar 5m-median ≥ `{PERSIST_ROAR_MIN_HITS}`m: `s4k >= {MODE_B_ROAR_MIN_4K_DBFS:.1f}`, `s2k >= {MODE_B_ROAR_MIN_2K_DBFS:.1f}`, `s4k-s10k >= {MODE_B_ROAR_MIN_4K_10K_DB:.1f}`, `s4k-s6k3 >= {MODE_B_ROAR_MIN_4K_6K3_DB:.1f}`, `cr4 <= {MODE_B_ROAR_MAX_CREST_4K_DB:.1f}`, `l90_63 <= {MODE_B_MAX_63_DBFS:.1f}`)"
     )
     lines.append("")
     lines.append(
         f"- **จำนวนเหตุการณ์ที่พบ:** `{len(episodes)}` ช่วงเวลา | **รวมเวลาที่เสียงดังต่อเนื่อง (Active):** `{total_active_min}` นาที "
-        f"(แยกเป็น **Clean:** `{total_clean_min}` นาที | **Water-Masked:** `{total_wm_min}` นาที | กรอบเวลารวม `{total_span_min}` นาที)"
+        f"(แยกเป็น **Mode A (`simmer_mid`):** `{total_clean_min}` นาที | **Mode B (`high_fire`):** `{total_wm_min}` นาที | กรอบเวลารวม `{total_span_min}` นาที)"
     )
     lines.append("")
 
@@ -1615,6 +1657,11 @@ def main() -> int:
             for i, b in enumerate(peak_bands)
         ]
     else:
+        rh_vec = (
+            pd.to_numeric(df["rh_pct"], errors="coerce").to_numpy(dtype=float)
+            if "rh_pct" in df.columns
+            else None
+        )
         det_full = detect_hf_minutes(
             full_l90,
             full_leq,
@@ -1623,6 +1670,7 @@ def main() -> int:
             ts_dt=df["ts_dt"],
             band_offsets=band_offsets,
             classifier=RuleBasedTwinPeakClassifier(),
+            rh_pct=rh_vec,
         )
         for col in det_full.columns:
             df[col] = det_full[col]

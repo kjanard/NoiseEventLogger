@@ -278,7 +278,38 @@ void HttpPostTask(void *arg) {
 
 // --- Phase 6: Incremental Byte-Offset CSV Batch Sync Helpers ---
 
-bool queryServerFileBytes(const char *filename, uint32_t *out_server_bytes, int *out_http_code) {
+bool beginBatchHttp(HTTPClient &http, WiFiClientSecure &tls_client, const char *url) {
+  http.setReuse(true);
+  http.setConnectTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+  http.setTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+  http.setUserAgent("NoiseEventLogger-ESP32/0.6");
+  if (isHttpsUrl(url)) {
+    configureTlsClient(tls_client);
+    return http.begin(tls_client, url);
+  }
+  return http.begin(url);
+}
+
+void resetBatchConnection(HTTPClient &http, WiFiClientSecure &tls_client) {
+  http.end();
+  tls_client.stop();
+}
+
+void addBatchAuthHeaders(HTTPClient &http) {
+  const char *tok = activeBatchToken();
+  if (hasStr(tok)) {
+    char auth_hdr[192];
+    snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
+    http.addHeader("Authorization", auth_hdr);
+    http.addHeader("X-Sync-Token", tok);
+  }
+}
+
+bool queryServerFileBytes(HTTPClient &http,
+                          WiFiClientSecure &tls_client,
+                          const char *filename,
+                          uint32_t *out_server_bytes,
+                          int *out_http_code) {
   char url[416];
   const char sep = (strchr(BATCH_SYNC_URL, '?') != nullptr) ? '&' : '?';
   const int n = snprintf(url, sizeof(url), "%s%cdevice=%s&file=%.39s", BATCH_SYNC_URL, sep, DEVICE_ID, filename);
@@ -287,50 +318,50 @@ bool queryServerFileBytes(const char *filename, uint32_t *out_server_bytes, int 
     return false;
   }
 
-  HTTPClient http;
-  WiFiClientSecure tls_client;
-  http.setConnectTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
-  http.setTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+  for (uint8_t attempt = 0; attempt < 3U; ++attempt) {
+    if (s_batch_stop_req.load(std::memory_order_acquire) || !s_wifi_connected.load(std::memory_order_acquire)) {
+      if (out_http_code != nullptr) *out_http_code = -1;
+      return false;
+    }
 
-  bool begun = false;
-  if (isHttpsUrl(url)) {
-    configureTlsClient(tls_client);
-    begun = http.begin(tls_client, url);
-  } else {
-    begun = http.begin(url);
-  }
-  if (!begun) {
-    if (out_http_code != nullptr) *out_http_code = -1;
-    return false;
-  }
+    if (!beginBatchHttp(http, tls_client, url)) {
+      resetBatchConnection(http, tls_client);
+      if (out_http_code != nullptr) *out_http_code = -1;
+      vTaskDelay(pdMS_TO_TICKS(800));
+      continue;
+    }
+    addBatchAuthHeaders(http);
 
-  const char *tok = activeBatchToken();
-  if (hasStr(tok)) {
-    char auth_hdr[192];
-    snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
-    http.addHeader("Authorization", auth_hdr);
-    http.addHeader("X-Sync-Token", tok);
-  }
+    const int code = http.GET();
+    String body = (code == 200) ? http.getString() : String();
+    http.end();  // Keeps underlying TLS socket alive when setReuse(true) and server sends keep-alive
 
-  const int code = http.GET();
-  String body = (code == 200) ? http.getString() : String();
-  http.end();
-
-  if (out_http_code != nullptr) {
-    *out_http_code = code;
+    if (out_http_code != nullptr) {
+      *out_http_code = code;
+    }
+    if (code == 200) {
+      return parseJsonUint32(body.c_str(), "server_bytes", out_server_bytes);
+    }
+    if (code >= 400 && code < 500 && code != 408 && code != 429) {
+      return false;  // Permanent client/auth error
+    }
+    // Transient socket/TLS/5xx failure: drop socket and reconnect cleanly
+    resetBatchConnection(http, tls_client);
+    vTaskDelay(pdMS_TO_TICKS(1000));
   }
-  if (code != 200) {
-    return false;
-  }
-  return parseJsonUint32(body.c_str(), "server_bytes", out_server_bytes);
+  return false;
 }
 
-bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_bytes, int *out_last_code) {
+bool uploadSingleCsvFile(HTTPClient &http,
+                         WiFiClientSecure &tls_client,
+                         const StorageLogFileInfo_t &finfo,
+                         uint32_t *out_sent_bytes,
+                         int *out_last_code) {
   if (out_sent_bytes != nullptr) *out_sent_bytes = 0;
 
   uint32_t server_bytes = 0;
   int code = 0;
-  if (!queryServerFileBytes(finfo.name, &server_bytes, &code)) {
+  if (!queryServerFileBytes(http, tls_client, finfo.name, &server_bytes, &code)) {
     if (out_last_code != nullptr) *out_last_code = code;
     Serial.printf("[Sync] Query failed for %s (HTTP %d)\n", finfo.name, code);
     return false;
@@ -344,6 +375,7 @@ bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_b
   uint32_t offset = server_bytes;
   uint32_t total_sent = 0;
   uint8_t conflict_retries = 0;
+  uint8_t transport_retries = 0;
 
   while (!s_batch_stop_req.load(std::memory_order_acquire) &&
          s_wifi_connected.load(std::memory_order_acquire)) {
@@ -361,19 +393,12 @@ bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_b
       break;
     }
 
-    HTTPClient http;
-    WiFiClientSecure tls_client;
-    http.setConnectTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
-    http.setTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
-
-    bool begun = false;
-    if (isHttpsUrl(BATCH_SYNC_URL)) {
-      configureTlsClient(tls_client);
-      begun = http.begin(tls_client, BATCH_SYNC_URL);
-    } else {
-      begun = http.begin(BATCH_SYNC_URL);
-    }
-    if (!begun) {
+    if (!beginBatchHttp(http, tls_client, BATCH_SYNC_URL)) {
+      resetBatchConnection(http, tls_client);
+      if (++transport_retries <= 3U) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
       if (out_last_code != nullptr) *out_last_code = -1;
       return false;
     }
@@ -384,14 +409,7 @@ bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_b
     char off_str[20];
     snprintf(off_str, sizeof(off_str), "%lu", static_cast<unsigned long>(offset));
     http.addHeader("X-Byte-Offset", off_str);
-
-    const char *tok = activeBatchToken();
-    if (hasStr(tok)) {
-      char auth_hdr[192];
-      snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
-      http.addHeader("Authorization", auth_hdr);
-      http.addHeader("X-Sync-Token", tok);
-    }
+    addBatchAuthHeaders(http);
 
     const int post_code = http.POST(s_batch_chunk_buf, static_cast<size_t>(nread));
     String resp = (post_code == 200 || post_code == 409) ? http.getString() : String();
@@ -405,11 +423,12 @@ bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_b
       parseJsonUint32(resp.c_str(), "server_bytes", &new_srv);
       offset = new_srv;
       total_sent += static_cast<uint32_t>(nread);
+      transport_retries = 0;
       if (offset >= current_size) {
         break;
       }
-      vTaskDelay(pdMS_TO_TICKS(50));  // Yield briefly between chunks
-    } else if (post_code == 409 && conflict_retries < 2U) {
+      vTaskDelay(pdMS_TO_TICKS(120));  // Gentle pacing over persistent Keep-Alive TLS
+    } else if (post_code == 409 && conflict_retries < 3U) {
       uint32_t actual_srv = 0;
       if (parseJsonUint32(resp.c_str(), "server_bytes", &actual_srv)) {
         Serial.printf("[Sync] 409 offset resync on %s: %lu -> %lu\n",
@@ -418,17 +437,29 @@ bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_b
                       static_cast<unsigned long>(actual_srv));
         offset = actual_srv;
         conflict_retries++;
+        transport_retries = 0;
         if (offset >= current_size) {
           break;
         }
       } else {
         return false;
       }
+    } else if ((post_code < 0 || post_code == 408 || post_code == 429 || post_code >= 500) &&
+               transport_retries < 3U) {
+      transport_retries++;
+      Serial.printf("[Sync] Transient HTTP %d on %s @ %lu -> reconnecting (%u/3)\n",
+                    post_code,
+                    finfo.name,
+                    static_cast<unsigned long>(offset),
+                    static_cast<unsigned>(transport_retries));
+      resetBatchConnection(http, tls_client);
+      vTaskDelay(pdMS_TO_TICKS(1200));
     } else {
       Serial.printf("[Sync] POST failed for %s @ %lu (HTTP %d)\n",
                     finfo.name,
                     static_cast<unsigned long>(offset),
                     post_code);
+      resetBatchConnection(http, tls_client);
       return false;
     }
   }
@@ -464,8 +495,12 @@ void runBatchSyncPass() {
   uint32_t pass_files = 0;
   int last_code = 200;
 
-  Serial.printf("[Sync] Starting incremental batch sync (%u newest CSV file(s))...\n",
+  Serial.printf("[Sync] Starting incremental batch sync (%u newest CSV file(s), Keep-Alive TLS)...\n",
                 static_cast<unsigned>(n_files));
+
+  // Single reusable HTTPClient + WiFiClientSecure across all files & chunks in this pass
+  HTTPClient http;
+  WiFiClientSecure tls_client;
 
   for (size_t i = 0; i < n_files; ++i) {
     if (s_batch_stop_req.load(std::memory_order_acquire) || !s_wifi_connected.load(std::memory_order_acquire)) {
@@ -474,7 +509,7 @@ void runBatchSyncPass() {
     }
     uint32_t sent = 0;
     int fcode = 0;
-    const bool ok = uploadSingleCsvFile(files[i], &sent, &fcode);
+    const bool ok = uploadSingleCsvFile(http, tls_client, files[i], &sent, &fcode);
     last_code = fcode;
     if (ok) {
       pass_bytes += sent;
@@ -493,6 +528,8 @@ void runBatchSyncPass() {
       }
     }
   }
+
+  resetBatchConnection(http, tls_client);
 
   s_last_http_code.store(last_code, std::memory_order_relaxed);
   const UBaseType_t stack_hwm_bytes = uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);

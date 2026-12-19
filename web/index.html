@@ -115,7 +115,17 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.45rem;
+    }
+
+    .nav-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+    .nav-group button {
+      padding: 0.45rem 0.6rem;
+      min-inline-size: 2.1rem;
     }
 
     select, input, button {
@@ -204,6 +214,7 @@
       block-size: auto;
       border-radius: 0.35rem;
       cursor: crosshair;
+      touch-action: pan-y;
     }
     .tooltip {
       position: absolute;
@@ -219,11 +230,83 @@
       display: none;
     }
 
+    .status-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-block-end: 0.75rem;
+    }
     .status-bar {
       font-size: 0.82rem;
       color: var(--muted);
-      margin-block-end: 0.75rem;
+      margin: 0;
     }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--muted);
+    }
+    .badge.fresh { border-color: var(--ok); color: var(--ok); }
+    .badge.ok { border-color: var(--accent); color: var(--accent); }
+    .badge.warn { border-color: var(--warn); color: var(--warn); }
+    .badge.danger { border-color: var(--danger); color: var(--danger); }
+
+    .qa-banner {
+      background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+      border: 1px solid var(--warn);
+      border-inline-start-width: 4px;
+      border-radius: 0.55rem;
+      padding: 0.6rem 0.9rem;
+      margin-block-end: 1rem;
+      font-size: 0.84rem;
+      color: var(--text);
+    }
+    .qa-banner strong { color: var(--warn); }
+
+    .slice-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .slice-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-block-end: 0.6rem;
+    }
+    .metric-chip {
+      font-size: 0.77rem;
+      padding: 0.2rem 0.5rem;
+      border-radius: 0.35rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .metric-chip.alert { border-color: var(--danger); color: var(--danger); font-weight: 700; }
+    .metric-chip.warn { border-color: var(--warn); color: var(--warn); font-weight: 700; }
+    .metric-chip.mark { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+    .metric-chip.ok { border-color: var(--ok); color: var(--ok); font-weight: 700; }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.9rem;
+      font-size: 0.77rem;
+      color: var(--muted);
+      margin-block-end: 0.45rem;
+    }
+    .leg-item { display: inline-flex; align-items: center; gap: 0.32rem; }
+    .leg-swatch { inline-size: 11px; block-size: 11px; border-radius: 2px; display: inline-block; }
 
     /* Accessible responsive table per Modern Web Guidance */
     .table-wrapper {
@@ -347,15 +430,23 @@
         </div>
         <div class="controls">
           <select id="device-select" aria-label="Select device"></select>
-          <select id="file-select" aria-label="Select daily CSV log"></select>
+          <div class="nav-group">
+            <button id="btn-prev-day" type="button" title="วันก่อนหน้า (←)" aria-label="Previous day">◀</button>
+            <select id="file-select" aria-label="Select daily CSV log"></select>
+            <button id="btn-next-day" type="button" title="วันถัดไป (→)" aria-label="Next day">▶</button>
+          </div>
           <button id="btn-axis-mode" type="button" title="สลับระหว่างแกนเวลาเต็มวัน 00:00–24:00 กับซูมเฉพาะช่วงที่มีข้อมูล">Axis: 00:00–24:00</button>
+          <button id="btn-export-png" type="button" title="บันทึกภาพรวม Dashboard เป็นไฟล์ PNG">Save PNG</button>
           <button id="btn-refresh" type="button">Refresh</button>
           <button id="btn-download" type="button" class="primary">Download CSV</button>
           <button id="btn-logout" type="button">Sign Out</button>
         </div>
       </header>
 
-      <div id="status-bar" class="status-bar" aria-live="polite">กำลังโหลดรายการไฟล์...</div>
+      <div class="status-row">
+        <div id="status-bar" class="status-bar" aria-live="polite">กำลังโหลดรายการไฟล์...</div>
+        <span id="sync-badge" class="badge" hidden></span>
+      </div>
 
       <section class="kpi-grid" aria-label="Daily summary metrics">
         <article class="kpi" id="kpi-window">
@@ -364,41 +455,78 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">On-Device Alerts (2–5 kHz)</div>
+          <div class="label">Burner Target (Classifier v3.2)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
         <article class="kpi" id="kpi-bat">
-          <div class="label">Battery (18650)</div>
+          <div class="label">Battery &amp; Runtime</div>
           <div class="value" id="v-bat">--</div>
           <div class="sub" id="s-bat">--</div>
         </article>
         <article class="kpi" id="kpi-env">
-          <div class="label">SHTC3 Temp / RH</div>
+          <div class="label">SHTC3 &amp; Placement QA</div>
           <div class="value" id="v-env">--</div>
           <div class="sub" id="s-env">--</div>
         </article>
       </section>
 
+      <div id="qa-banner" class="qa-banner" hidden></div>
+
       <section class="panel">
         <div class="panel-head">
-          <h2>1/3-Octave L90 Spectrogram (63 Hz – 20 kHz)</h2>
-          <span class="meta" id="meta-l90">Contrast [-88, -65] dBFS · Cyan frame = 2–5 kHz target</span>
+          <h2>Event Classification Swimlane (Classifier v3.2 SSoT)</h2>
+          <span class="meta" id="meta-swim">แยกเสียงเป้าหมาย (เตาฟู่) ออกจากฝนตก / ฉีดน้ำ / จั๊กจั่น / แอร์ / แมลงกลางคืน · คลิกแถบเพื่อดูสเปกตรัม</span>
+        </div>
+        <div class="legend-row">
+          <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#f97316"></span>TARGET: เตาฟู่ Mode B (High-Fire / Broad)</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#0ea5e9"></span>Filtered: ฝนตกหนัก / ฉีดน้ำ / อ่างน้ำ</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#eab308"></span>Filtered: จั๊กจั่น / นก (3.15k)</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#8b5cf6"></span>Filtered: คอยล์ร้อนแอร์ / รถดีเซล</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#ec4899"></span>Filtered: แมลงกลางคืน (8k / 16–20k)</span>
         </div>
         <div class="canvas-wrap">
-          <canvas id="cv-l90" class="chart" width="1280" height="340"></canvas>
-          <div id="tip-l90" class="tooltip"></div>
+          <canvas id="cv-swim" class="chart" width="1280" height="196"></canvas>
+          <div id="tip-swim" class="tooltip"></div>
         </div>
       </section>
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Delta L90 vs Quietest 30-min Baseline (+dB = Louder)</h2>
-          <span class="meta" id="meta-delta">Top strip = Red hf_alert · Range [-5, +12] dB</span>
+          <h2>Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence</h2>
+          <span class="meta" id="meta-delta">Top strip: Red/Orange = Burner Mode A/B, Cyan = *MARK* · Range [-5, +12] dB</span>
         </div>
         <div class="canvas-wrap">
-          <canvas id="cv-delta" class="chart" width="1280" height="350"></canvas>
+          <canvas id="cv-delta" class="chart" width="1280" height="356"></canvas>
           <div id="tip-delta" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel" id="panel-slice" hidden>
+        <div class="panel-head">
+          <h2 id="slice-title">26-Band 1/3-Octave Spectrum Slice</h2>
+          <div class="slice-controls">
+            <button id="btn-slice-prev" type="button" class="btn-sm" title="นาทีก่อนหน้า">◀ -1m</button>
+            <button id="btn-slice-next" type="button" class="btn-sm" title="นาทีถัดไป">+1m ▶</button>
+            <button id="btn-slice-close" type="button" class="btn-sm">Close</button>
+          </div>
+        </div>
+        <div id="slice-metrics" class="slice-metrics"></div>
+        <div class="canvas-wrap">
+          <canvas id="cv-slice" class="chart" width="1280" height="270"></canvas>
+          <div id="tip-slice" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)</h2>
+          <span class="meta" id="meta-l90">Contrast [-88, -65] dBFS · Cyan frame = 2–5 kHz target · คลิก/แตะเพื่อดูสเปกตรัมรายนาที</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="cv-l90" class="chart" width="1280" height="340"></canvas>
+          <div id="tip-l90" class="tooltip"></div>
         </div>
       </section>
 
@@ -488,9 +616,24 @@
       [1.00, 103,   0,  31],
     ]);
 
+    // SSoT anechoic self-noise baselines (matching config.h & tools/acoustic_classifier.py)
+    const ANECHOIC_FLOOR_26_G33 = [
+      -87.0, -83.6, -84.1, -85.0, -82.6, -84.1, -85.2, -84.0,
+      -84.8, -85.6, -85.2, -85.8, -86.4, -86.6, -86.8, -87.1,
+      -87.3, -87.3, -87.4, -87.3, -87.0, -86.8, -86.3, -85.5,
+      -82.9, -84.3,
+    ];
+    const ANECHOIC_FLOOR_24_G24 = [
+      -94.2, -92.3, -92.8, -93.7, -92.3, -92.8, -93.2, -92.8,
+      -93.6, -94.2, -94.2, -94.5, -95.0, -95.2, -95.5, -95.9,
+      -95.8, -96.0, -96.0, -95.8, -95.6, -95.2, -94.7, -93.9,
+    ];
+
     let token = "";
     let allFiles = [];
     let currentData = null;
+    let currentFileMeta = null;
+    let selectedRowIdx = -1;
     let fullDayAxis = true;
 
     const $ = (id) => document.getElementById(id);
@@ -521,6 +664,16 @@
       return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     }
 
+    function formatRelativeMinutes(ageMin) {
+      if (ageMin < 1) return "เพิ่งซิงก์เมื่อสักครู่";
+      if (ageMin < 60) return `ซิงก์เมื่อ ${Math.round(ageMin)} นาทีที่แล้ว`;
+      const h = Math.floor(ageMin / 60);
+      const m = Math.round(ageMin % 60);
+      if (h < 24) return `ซิงก์เมื่อ ${h} ชม. ${m} น. ที่แล้ว`;
+      const d = Math.floor(h / 24);
+      return `ซิงก์เมื่อ ${d} วันที่แล้ว`;
+    }
+
     function getTimeRange(rows) {
       const firstMs = rows[0].tMs;
       const lastMs = rows[rows.length - 1].tMs;
@@ -535,16 +688,16 @@
       return { t0: firstMs, t1: Math.max(lastMs + 60000, firstMs + 60000), isFullDay: false };
     }
 
-    function findNearestRow(rows, targetMs) {
+    function findNearestRowIdx(rows, targetMs) {
       let lo = 0, hi = rows.length - 1;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         if (rows[mid].tMs < targetMs) lo = mid + 1; else hi = mid;
       }
       if (lo > 0 && Math.abs(rows[lo - 1].tMs - targetMs) < Math.abs(rows[lo].tMs - targetMs)) {
-        return rows[lo - 1];
+        return lo - 1;
       }
-      return rows[lo];
+      return lo;
     }
 
     function drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, drawTickMarks) {
@@ -586,6 +739,52 @@
       }
     }
 
+    function updateDayNavButtons() {
+      const sel = $("file-select");
+      const n = sel.options.length;
+      const idx = sel.selectedIndex;
+      // Options are sorted newest-first: Prev (older) = idx + 1, Next (newer) = idx - 1
+      $("btn-prev-day").disabled = n <= 1 || idx < 0 || idx >= n - 1;
+      $("btn-next-day").disabled = n <= 1 || idx <= 0;
+    }
+
+    function stepDay(deltaNewer) {
+      const sel = $("file-select");
+      const nextIdx = sel.selectedIndex - deltaNewer;
+      if (nextIdx < 0 || nextIdx >= sel.options.length) return;
+      sel.selectedIndex = nextIdx;
+      updateDayNavButtons();
+      loadSelectedFile();
+    }
+
+    function updateSyncBadge(fileMeta, lastRowMs) {
+      const badge = $("sync-badge");
+      if (!fileMeta) { badge.hidden = true; return; }
+      const now = Date.now();
+      const syncAgeMin = Math.max(0, (now - fileMeta.mtime * 1000) / 60000);
+      const rowDate = new Date(lastRowMs);
+      const today = new Date();
+      const isToday =
+        rowDate.getFullYear() === today.getFullYear() &&
+        rowDate.getMonth() === today.getMonth() &&
+        rowDate.getDate() === today.getDate();
+
+      badge.hidden = false;
+      if (!isToday) {
+        badge.className = "badge";
+        badge.textContent = `Archive · ${formatRelativeMinutes(syncAgeMin)}`;
+      } else if (syncAgeMin <= 25) {
+        badge.className = "badge fresh";
+        badge.textContent = `● Live · ${formatRelativeMinutes(syncAgeMin)}`;
+      } else if (syncAgeMin <= 180) {
+        badge.className = "badge ok";
+        badge.textContent = `● W:SLP · ${formatRelativeMinutes(syncAgeMin)}`;
+      } else {
+        badge.className = "badge warn";
+        badge.textContent = `⚠ ${formatRelativeMinutes(syncAgeMin)}`;
+      }
+    }
+
     async function fetchFileList() {
       $("status-bar").textContent = "กำลังโหลดรายการไฟล์จากเซิร์ฟเวอร์...";
       const res = await fetch("api/logs.php?action=list", { headers: apiHeaders(), cache: "no-store" });
@@ -618,6 +817,7 @@
       renderFileSelectorsAndTable();
       if (allFiles.length === 0) {
         $("status-bar").textContent = "ยังไม่มีไฟล์ CSV บนเซิร์ฟเวอร์ — รอ ESP32 ซิงก์รอบแรกหรือสั่ง SYNC";
+        $("sync-badge").hidden = true;
         return true;
       }
       await loadSelectedFile();
@@ -639,6 +839,7 @@
       if (prevFile && filtered.some((f) => f.file === prevFile)) {
         fileSel.value = prevFile;
       }
+      updateDayNavButtons();
 
       const tbody = $("files-tbody");
       tbody.innerHTML = "";
@@ -663,6 +864,7 @@
           $("device-select").value = f.device;
           renderFileSelectorsAndTable();
           $("file-select").value = f.file;
+          updateDayNavButtons();
           loadSelectedFile();
           window.scrollTo({ top: 0, behavior: "smooth" });
         });
@@ -699,9 +901,13 @@
       const has26 = idx("l90_20k") >= 0;
       const nBands = has26 ? 26 : 24;
       const l90Idx = BANDS_26.slice(0, nBands).map((b) => idx(`l90_${b}`));
+      const leqIdx = BANDS_26.slice(0, nBands).map((b) => idx(`leq_${b}`));
+      const hasLeq = leqIdx.every((i) => i >= 0);
+
       const iTs = idx("ts"), iAlert = idx("hf_alert"), iBand = idx("hf_band_hz");
+      const iMark = idx("marker"), iClips = idx("clips"), iOvl = idx("overload");
       const iVbat = idx("vbat_mv"), iTemp = idx("temp_c"), iRh = idx("rh_pct");
-      const iLa90 = idx("la90"), iGain = idx("gain_db"), iCal = idx("cal_db"), iUnit = idx("unit");
+      const iLa90 = idx("la90"), iLaeq = idx("laeq"), iGain = idx("gain_db"), iCal = idx("cal_db"), iUnit = idx("unit");
 
       const rows = [];
       for (let r = 1; r < lines.length; r++) {
@@ -710,46 +916,80 @@
         if (cols.length < hdr.length - 2) continue;
         const tMs = Date.parse(cols[iTs]);
         if (!Number.isFinite(tMs)) continue;
-        const l90 = new Float32Array(nBands);
+        const l90 = new Float64Array(nBands);
+        const leq = hasLeq ? new Float64Array(nBands) : null;
         let ok = true;
         for (let b = 0; b < nBands; b++) {
           const v = parseFloat(cols[l90Idx[b]]);
           if (!Number.isFinite(v)) { ok = false; break; }
           l90[b] = v;
+          if (hasLeq) {
+            const vq = parseFloat(cols[leqIdx[b]]);
+            leq[b] = Number.isFinite(vq) ? vq : v;
+          }
         }
         if (!ok) continue;
+        const calRaw = iCal >= 0 ? parseFloat(cols[iCal]) : NaN;
         rows.push({
           tMs,
           ts: cols[iTs],
           alert: iAlert >= 0 ? cols[iAlert] === "1" : false,
+          marker: iMark >= 0 ? cols[iMark] === "1" : false,
           band: iBand >= 0 ? cols[iBand] : "",
+          clips: iClips >= 0 ? (parseInt(cols[iClips], 10) || 0) : 0,
+          overload: iOvl >= 0 ? cols[iOvl] === "1" : false,
           vbat: iVbat >= 0 ? parseFloat(cols[iVbat]) : NaN,
           temp: iTemp >= 0 ? parseFloat(cols[iTemp]) : NaN,
           rh: iRh >= 0 ? parseFloat(cols[iRh]) : NaN,
           la90: iLa90 >= 0 ? parseFloat(cols[iLa90]) : NaN,
-          gain: iGain >= 0 ? parseFloat(cols[iGain]) : 33.0,
-          cal: iCal >= 0 ? parseFloat(cols[iCal]) : 0.0,
+          laeq: iLaeq >= 0 ? parseFloat(cols[iLaeq]) : NaN,
+          gain: iGain >= 0 ? parseFloat(cols[iGain]) : (has26 ? 33.0 : 24.0),
+          cal: Number.isFinite(calRaw) ? calRaw : 0.0,
+          hasCalCol: Number.isFinite(calRaw),
           unit: iUnit >= 0 && cols[iUnit] ? cols[iUnit].trim() : "dBFS",
           l90,
+          leq,
         });
       }
       if (!rows.length) return null;
       rows.sort((a, b) => a.tMs - b.tMs);
 
-      // Compute auto-quietest 30-min baseline prioritizing 2-5 kHz quietness
+      // Compute auto-quietest 30-min baseline matching Python select_quiet_baseline()
+      // (excludes residual burner shape d4_25 > 1.5, 6.3k narrowband insects, 16k ultrasonic chorus, and gaps)
       const win = Math.min(30, rows.length);
-      let bestEnd = win - 1, bestScore = Infinity;
+      let bestStrictEnd = -1, bestStrictSc = Infinity;
+      let bestMidEnd = -1, bestMidSc = Infinity;
+      let bestAnyEnd = win - 1, bestAnySc = Infinity;
       for (let i = win - 1; i < rows.length; i++) {
-        if ((rows[i].tMs - rows[i - win + 1].tMs) > (win + 15) * 60000) continue;
+        const noGap = (rows[i].tMs - rows[i - win + 1].tMs) <= (win + 15) * 60000;
         let sum = 0;
+        const dips = [], p63s = [], ultras = [];
         for (let k = i - win + 1; k <= i; k++) {
           const l = rows[k].l90;
           const m25 = (l[15] + l[16] + l[17] + l[18] + l[19]) / 5;
-          sum += 0.65 * m25 + 0.35 * l[18];
+          const mhf = (l[20] + l[21] + l[22] + l[23]) / 4;
+          const la = Number.isFinite(rows[k].la90) ? rows[k].la90 : m25;
+          sum += 0.50 * m25 + 0.25 * l[18] + 0.15 * mhf + 0.10 * la;
+          dips.push(l[18] - l[16]);
+          p63s.push(l[20] - 0.5 * (l[19] + l[21]));
+          if (nBands >= 26) {
+            ultras.push(Math.max(l[24], l[25]) - 0.5 * (l[22] + l[23]));
+          } else {
+            ultras.push(0);
+          }
         }
         const sc = sum / win;
-        if (sc < bestScore) { bestScore = sc; bestEnd = i; }
+        dips.sort((a, b2) => a - b2);
+        p63s.sort((a, b2) => a - b2);
+        ultras.sort((a, b2) => a - b2);
+        const medDip = dips[Math.floor(dips.length / 2)];
+        const med63 = p63s[Math.floor(p63s.length / 2)];
+        const medUl = ultras[Math.floor(ultras.length / 2)];
+        if (sc < bestAnySc) { bestAnySc = sc; bestAnyEnd = i; }
+        if (noGap && medDip <= 1.5 && med63 <= 2.5 && sc < bestMidSc) { bestMidSc = sc; bestMidEnd = i; }
+        if (noGap && medDip <= 1.5 && med63 <= 2.0 && medUl <= 10.0 && sc < bestStrictSc) { bestStrictSc = sc; bestStrictEnd = i; }
       }
+      const bestEnd = bestStrictEnd >= 0 ? bestStrictEnd : (bestMidEnd >= 0 ? bestMidEnd : bestAnyEnd);
       const qStart = Math.max(0, bestEnd - win + 1);
       const quiet = new Float32Array(nBands);
       for (let b = 0; b < nBands; b++) {
@@ -759,19 +999,337 @@
         quiet[b] = vals[Math.floor(vals.length / 2)];
       }
       const quietLabel = `${fmtHm(rows[qStart].tMs)}–${fmtHm(rows[bestEnd].tMs)}`;
-      return { rows, nBands, quiet, quietLabel };
+
+      // Reference gain-scaled anechoic floor (for Classifier v3.2, Placement QA & Spectrum Slice)
+      const baseFloor = has26 ? ANECHOIC_FLOOR_26_G33 : ANECHOIC_FLOOR_24_G24;
+      const refGain = has26 ? 33.0 : 24.0;
+      const hasValidFloor = rows[0].unit === "dBFS" || rows[0].hasCalCol;
+      const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
+      const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
+
+      // Client-side Dual-Mode Gas Burner Classifier v3.2 SSoT (identical to acoustic_classifier.py & dsp_octave.cpp)
+      const nRows = rows.length;
+      const rawA = new Uint8Array(nRows);
+      const rawBPeak = new Uint8Array(nRows);
+      const rawBBroad = new Uint8Array(nRows);
+      const rawBRoar = new Uint8Array(nRows);
+      const hardRej = new Uint8Array(nRows);
+      const clean10kArr = new Uint8Array(nRows);
+      const lfOkArr = new Uint8Array(nRows);
+
+      const ref1k6 = new Float64Array(nRows);
+      const ref2k = new Float64Array(nRows);
+      const ref4k = new Float64Array(nRows);
+      const ref6k3 = new Float64Array(nRows);
+      const ref10k = new Float64Array(nRows);
+      const cr4Arr = new Float64Array(nRows);
+
+      for (let i = 0; i < nRows; i++) {
+        const r = rows[i];
+        const l = r.l90;
+        const shFloor = (r.gain - refGain) + r.cal;
+        const floor18 = baseFloor[18] + shFloor;
+        const normShift = floor18 - ANECHOIC_FLOOR_26_G33[18];
+
+        const l63 = l[0] - normShift;
+        const l250 = l[6] - normShift;
+        const l1k = l[12] - normShift;
+        const l1k6 = l[14] - normShift;
+        const l2k = l[15] - normShift;
+        const l3k15 = l[17] - normShift;
+        const l4k = l[18] - normShift;
+        const l6k3 = l[20] - normShift;
+        const l10k = l[22] - normShift;
+        const l12k5 = l[23] - normShift;
+        const l16k = nBands >= 26 ? (l[24] - normShift) : -99.0;
+
+        ref1k6[i] = l1k6;
+        ref2k[i] = l2k;
+        ref4k[i] = l4k;
+        ref6k3[i] = l6k3;
+        ref10k[i] = l10k;
+
+        const d4_25 = l[18] - l[16];
+        const d2_25 = l[15] - l[16];
+        const prom4k = l[18] - 0.5 * (l[16] + l[22]);
+        const roll45 = l[18] - l[19];
+        const diff4_315 = l[18] - l[17];
+        const cr4k = hasLeq ? (r.leq[18] - l[18]) : 0.0;
+        const cr5k = hasLeq ? (r.leq[19] - l[19]) : 0.0;
+        cr4Arr[i] = cr4k;
+
+        const isRain = (Number.isFinite(r.rh) && r.rh >= 96.0) || (l1k > -77.0 && l12k5 > -74.0);
+        const isSpray = nBands >= 26
+          ? (l12k5 > -70.0 && l16k > -62.0 && l10k > -72.0)
+          : (l12k5 > -70.0 && l10k > -72.0);
+        const isCicada = (l[17] > l[18] + 1.5) && (l3k15 > -70.0);
+        const isHeavyAc = (l63 > -65.0) && (l250 > -74.0);
+        const isDiesel = (l63 > -62.0) && (l250 < -76.0) && (cr4k > 6.5);
+        const hr = isRain || isSpray || isCicada || isHeavyAc || isDiesel;
+        const clean10k = l10k <= -80.0;
+
+        hardRej[i] = hr ? 1 : 0;
+        clean10kArr[i] = clean10k ? 1 : 0;
+        lfOkArr[i] = (l63 <= -64.0) ? 1 : 0;
+        rawA[i] = (!hr && clean10k && l4k >= -81.8 && d4_25 >= 2.5 && prom4k >= 2.0 && d2_25 >= 1.0) ? 1 : 0;
+        rawBPeak[i] = (!hr && clean10k && l4k >= -76.5 && d4_25 >= 5.0 && prom4k >= 5.0 && roll45 >= 1.8 && diff4_315 >= 1.5 && cr4k <= 5.5 && cr5k <= 5.0) ? 1 : 0;
+
+        // Ambient swimlane flags (evaluated after persistence confirms v3Alert)
+        const ex6k3 = l[20] - (baseFloor[20] + shFloor);
+        const ex8k = l[21] - (baseFloor[21] + shFloor);
+        const ex10k = l[22] - (baseFloor[22] + shFloor);
+        const ex12k5 = l[23] - (baseFloor[23] + shFloor);
+        const prom8k = l[21] - 0.5 * (l[20] + l[22]);
+        const isWaterBroad = hasValidFloor && ex6k3 >= 4.0 && Math.min(ex10k, ex12k5) >= 3.0;
+        let isInsect = hasValidFloor && ex8k >= 4.5 && prom8k >= 3.0;
+        if (nBands >= 26 && hasValidFloor) {
+          const exU = Math.max(l[24] - (baseFloor[24] + shFloor), l[25] - (baseFloor[25] + shFloor));
+          const promU = Math.max(l[24], l[25]) - 0.5 * (l[22] + l[23]);
+          if (exU >= 18.0 && promU >= 14.0) isInsect = true;
+        }
+
+        // Tag recurring Saturday 08:30-13:00 DOMESTIC_CLEANING_WINDOW (local timestamp from CSV)
+        const tsStr = String(r.ts || "");
+        let domClean = false;
+        if (tsStr.length >= 16) {
+          const ymd = tsStr.slice(0, 10);
+          const hm = tsStr.slice(11, 16);
+          const dow = new Date(`${ymd}T12:00:00Z`).getUTCDay(); // 6 = Saturday
+          if (dow === 6 && hm >= "08:30" && hm <= "13:00") domClean = true;
+        }
+
+        r.prom4k = prom4k;
+        r.d4_25 = d4_25;
+        r.d2_25 = d2_25;
+        r.v3Alert = false;
+        r.v3Mode = "none";
+        r.domCleanWin = domClean;
+        r.hnRain = isRain;
+        r.hnSpray = isSpray;
+        r.hnWater = isRain || isSpray || isWaterBroad;
+        r.hnCicada = isCicada;
+        r.hnAc = isHeavyAc;
+        r.hnDiesel = isDiesel;
+        r.hnInsect = isInsect;
+      }
+
+      // Causal 5-min trailing median helper matching pandas rolling(5, min_periods=3).median()
+      const causalMed5 = (arr) => {
+        const out = new Float64Array(nRows);
+        out.fill(NaN);
+        const buf = [];
+        for (let i = 0; i < nRows; i++) {
+          const s = Math.max(0, i - 4);
+          const len = i - s + 1;
+          if (len < 3) continue;
+          buf.length = 0;
+          for (let k = s; k <= i; k++) {
+            const v = arr[k];
+            if (Number.isFinite(v)) buf.push(v);
+          }
+          if (buf.length < 3) continue;
+          buf.sort((a, b) => a - b);
+          const m = buf.length >> 1;
+          out[i] = (buf.length & 1) ? buf[m] : 0.5 * (buf[m - 1] + buf[m]);
+        }
+        return out;
+      };
+
+      const s4 = causalMed5(ref4k);
+      const s2 = causalMed5(ref2k);
+      const s16 = causalMed5(ref1k6);
+      const s63 = causalMed5(ref6k3);
+      const s10 = causalMed5(ref10k);
+      const sCr4 = causalMed5(cr4Arr);
+
+      for (let i = 0; i < nRows; i++) {
+        if (hardRej[i] || !clean10kArr[i] || !lfOkArr[i]) continue;
+        if (!Number.isFinite(s4[i]) || !Number.isFinite(s2[i]) || !Number.isFinite(s16[i]) || !Number.isFinite(s63[i]) || !Number.isFinite(s10[i]) || !Number.isFinite(sCr4[i])) continue;
+        if (
+          s4[i] >= -81.6 && s2[i] >= -83.3 &&
+          (s4[i] - s10[i]) >= 3.0 && (s2[i] - s10[i]) >= 1.5 &&
+          (s4[i] - s16[i]) >= 1.2 && (s4[i] - s2[i]) >= 0.8 &&
+          sCr4[i] <= 6.0
+        ) {
+          rawBBroad[i] = 1;
+        }
+        if (
+          s4[i] >= -77.5 && s2[i] >= -83.1 &&
+          (s4[i] - s10[i]) >= 5.5 && (s4[i] - s63[i]) >= 1.8 &&
+          sCr4[i] <= 5.5
+        ) {
+          rawBRoar[i] = 1;
+        }
+      }
+
+      const applyGapPersist = (rawMask, minHits) => {
+        const out = new Uint8Array(nRows);
+        const idxs = [];
+        for (let i = 0; i < nRows; i++) if (rawMask[i]) idxs.push(i);
+        if (!idxs.length) return out;
+        const groups = [[idxs[0]]];
+        for (let k = 1; k < idxs.length; k++) {
+          const idxNow = idxs[k];
+          const prevI = groups[groups.length - 1][groups[groups.length - 1].length - 1];
+          const dtMin = (rows[idxNow].tMs - rows[prevI].tMs) / 60000;
+          let hasHardBetween = false;
+          for (let j = prevI + 1; j < idxNow; j++) {
+            if (hardRej[j]) { hasHardBetween = true; break; }
+          }
+          if (dtMin <= 3.1 && !hasHardBetween) {
+            groups[groups.length - 1].push(idxNow);
+          } else {
+            groups.push([idxNow]);
+          }
+        }
+        for (const g of groups) {
+          if (g.length >= minHits) {
+            for (const iG of g) out[iG] = 1;
+          }
+        }
+        return out;
+      };
+
+      const rawAB = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) rawAB[i] = (rawA[i] || rawBPeak[i]) ? 1 : 0;
+
+      const alAB = applyGapPersist(rawAB, 3);
+      const alBroad = applyGapPersist(rawBBroad, 6);
+      const alRoar = applyGapPersist(rawBRoar, 7);
+
+      for (let i = 0; i < nRows; i++) {
+        if (alAB[i] || alBroad[i] || alRoar[i]) {
+          rows[i].v3Alert = true;
+          const isHighFire = (alAB[i] && rawBPeak[i]) || alRoar[i] || (alBroad[i] && !(alAB[i] && rawA[i]));
+          rows[i].v3Mode = isHighFire ? "high_fire" : "simmer_mid";
+        }
+      }
+
+      // Assign primary human-readable class tag + summary counters
+      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, peakDelta4k = 0, domCleanMins = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.domCleanWin) domCleanMins++;
+        if (r.v3Alert) {
+          v3Total++;
+          if (r.v3Mode === "high_fire") {
+            v3ModeB++;
+            r.clsKind = "mode_b";
+            r.clsTag = "TARGET: Burner Mode B (High-Fire / Broad)";
+          } else {
+            v3ModeA++;
+            r.clsKind = "mode_a";
+            r.clsTag = "TARGET: Burner Mode A (2k+4k)";
+          }
+          const d4q = r.l90[18] - quiet[18];
+          if (d4q > peakDelta4k) peakDelta4k = d4q;
+        } else if (r.hnRain) {
+          r.clsKind = "water"; r.clsTag = "Filtered: Heavy Rain";
+        } else if (r.hnSpray) {
+          r.clsKind = "water"; r.clsTag = "Filtered: Water Spray";
+        } else if (r.hnCicada) {
+          r.clsKind = "cicada"; r.clsTag = "Filtered: Cicada / Bird 3.15k";
+        } else if (r.hnAc) {
+          r.clsKind = "ac"; r.clsTag = "Filtered: Heavy AC Condenser";
+        } else if (r.hnDiesel) {
+          r.clsKind = "ac"; r.clsTag = "Filtered: Diesel Truck";
+        } else if (r.hnWater) {
+          r.clsKind = "water"; r.clsTag = "Filtered: Water / Overflow Basin";
+        } else if (r.hnInsect) {
+          r.clsKind = "insect"; r.clsTag = "Filtered: Night Insects (8k/16k)";
+        } else {
+          r.clsKind = "ambient"; r.clsTag = "Ambient / Quiet";
+        }
+      }
+      const v3Stats = { total: v3Total, modeA: v3ModeA, modeB: v3ModeB, peakDelta4k, domCleanMins };
+
+      // Client-side Broadband Placement QA (6.3 + 10 + 12.5 kHz, runs >= 10 min, excludes v3Alert)
+      let qaTotal = 0, qaLongest = 0, qaBestStart = -1, qaBestEnd = -1;
+      if (hasValidFloor) {
+        const isMask = new Uint8Array(rows.length);
+        for (let i = 0; i < rows.length; i++) {
+          if (rows[i].v3Alert) continue;
+          const sh = (rows[i].gain - refGain) + rows[i].cal;
+          const ex6k3 = rows[i].l90[20] - (baseFloor[20] + sh);
+          const ex10k = rows[i].l90[22] - (baseFloor[22] + sh);
+          const ex12k5 = rows[i].l90[23] - (baseFloor[23] + sh);
+          const minHf = Math.min(ex10k, ex12k5);
+          if ((ex6k3 >= 4.0 && minHf > 4.0) || (ex6k3 > 8.0 && minHf > 2.5)) {
+            isMask[i] = 1;
+          }
+        }
+        let runS = -1;
+        const finishRun = (s, e) => {
+          const len = e - s + 1;
+          if (len >= 10) {
+            qaTotal += len;
+            if (len > qaLongest) { qaLongest = len; qaBestStart = s; qaBestEnd = e; }
+          }
+        };
+        for (let i = 0; i < rows.length; i++) {
+          if (isMask[i]) {
+            if (runS < 0) runS = i;
+            else if ((rows[i].tMs - rows[i - 1].tMs) > 3.5 * 60000) {
+              finishRun(runS, i - 1);
+              runS = i;
+            }
+          } else if (runS >= 0) {
+            finishRun(runS, i - 1);
+            runS = -1;
+          }
+        }
+        if (runS >= 0) finishRun(runS, rows.length - 1);
+      }
+      const qa = {
+        valid: hasValidFloor,
+        totalMin: qaTotal,
+        pct: rows.length ? (qaTotal * 100) / rows.length : 0,
+        longestMin: qaLongest,
+        longestRange: qaBestStart >= 0 ? `${fmtHm(rows[qaBestStart].tMs)}–${fmtHm(rows[qaBestEnd].tMs)}` : "",
+        warn: qaLongest >= 10,
+      };
+
+      // Battery Runtime Forecast from trailing continuous segment (up to 3 hours)
+      const tailPts = [];
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (!Number.isFinite(rows[i].vbat)) continue;
+        if (tailPts.length > 0 && (tailPts[tailPts.length - 1].tMs - rows[i].tMs) > 30 * 60000) break;
+        tailPts.push({ tMs: rows[i].tMs, v: rows[i].vbat });
+        if ((tailPts[0].tMs - rows[i].tMs) >= 180 * 60000) break;
+      }
+      let batForecast = { status: "unknown", mvPerHr: 0, estHours: NaN };
+      if (tailPts.length >= 2) {
+        const newest = tailPts[0], oldest = tailPts[tailPts.length - 1];
+        const dtHr = (newest.tMs - oldest.tMs) / 3600000;
+        if (newest.v >= 4120) {
+          batForecast = { status: "charging", mvPerHr: dtHr > 0.1 ? (newest.v - oldest.v) / dtHr : 0, estHours: Infinity };
+        } else if (dtHr >= 0.25) {
+          const slope = (newest.v - oldest.v) / dtHr;
+          if (slope >= 5) {
+            batForecast = { status: "charging", mvPerHr: slope, estHours: Infinity };
+          } else if (slope <= -3) {
+            const est = Math.max(0, (newest.v - 3350) / (-slope));
+            batForecast = { status: "discharging", mvPerHr: slope, estHours: est };
+          } else {
+            batForecast = { status: "steady", mvPerHr: slope, estHours: NaN };
+          }
+        }
+      }
+
+      return { rows, nBands, hasLeq, quiet, quietLabel, floorVec, qa, batForecast, v3Stats };
     }
 
-    function updateKpis(parsed, file) {
-      const { rows } = parsed;
+    function updateKpis(parsed, file, fileMeta) {
+      const { rows, qa, batForecast, v3Stats } = parsed;
       const first = rows[0], last = rows[rows.length - 1];
-      let gaps = 0;
-      let alerts = 0;
+      let gaps = 0, devAlerts = 0, marks = 0, clips = 0;
       let vMin = Infinity, vMax = -Infinity;
       let tMin = Infinity, tMax = -Infinity, rhMin = Infinity, rhMax = -Infinity;
       for (let i = 0; i < rows.length; i++) {
         if (i > 0 && (rows[i].tMs - rows[i - 1].tMs) > 5 * 60000) gaps++;
-        if (rows[i].alert) alerts++;
+        if (rows[i].alert) devAlerts++;
+        if (rows[i].marker) marks++;
+        clips += rows[i].clips;
         if (Number.isFinite(rows[i].vbat)) { vMin = Math.min(vMin, rows[i].vbat); vMax = Math.max(vMax, rows[i].vbat); }
         if (Number.isFinite(rows[i].temp)) { tMin = Math.min(tMin, rows[i].temp); tMax = Math.max(tMax, rows[i].temp); }
         if (Number.isFinite(rows[i].rh)) { rhMin = Math.min(rhMin, rows[i].rh); rhMax = Math.max(rhMax, rows[i].rh); }
@@ -781,24 +1339,240 @@
       $("s-window").textContent = `${fmtHm(first.tMs)} – ${fmtHm(last.tMs)}` + (gaps ? ` · ${gaps} gap(s)` : " · continuous");
 
       const kAlert = $("kpi-alert");
-      kAlert.className = "kpi " + (alerts > 0 ? "alert" : "ok");
-      $("v-alert").textContent = `${alerts} min`;
-      $("s-alert").textContent = alerts > 0 ? "On-device ESP32 hf_alert" : "0 on-device alerts";
+      kAlert.className = "kpi " + (v3Stats.total > 0 ? "alert" : "ok");
+      $("v-alert").textContent = `${v3Stats.total} min`;
+      const partsA = [];
+      if (v3Stats.total > 0) {
+        partsA.push(`A:${v3Stats.modeA}m B:${v3Stats.modeB}m`);
+        partsA.push(`Δ4k +${v3Stats.peakDelta4k.toFixed(1)}dB`);
+      } else {
+        partsA.push("0 confirmed burner");
+      }
+      if (devAlerts !== v3Stats.total) partsA.push(`Dev:${devAlerts}m`);
+      if (marks > 0) partsA.push(`*MARK*:${marks}m`);
+      $("s-alert").textContent = partsA.join(" · ");
 
       const vLast = last.vbat;
       const pct = Number.isFinite(vLast) ? Math.max(0, Math.min(100, Math.round(((vLast - 3000) * 100) / 1120))) : NaN;
+      const kBat = $("kpi-bat");
+      let batSub = Number.isFinite(vMin) ? `${Math.round(first.vbat)} → ${Math.round(last.vbat)} mV` : "--";
+      if (batForecast.status === "charging") {
+        kBat.className = "kpi ok";
+        batSub += " · Charging / USB ⚡";
+      } else if (batForecast.status === "discharging" && Number.isFinite(batForecast.estHours)) {
+        const lowBat = vLast <= 3500 || batForecast.estHours < 4;
+        kBat.className = "kpi " + (lowBat ? "warn" : "");
+        batSub += ` · ~${batForecast.estHours.toFixed(0)}h left (${batForecast.mvPerHr.toFixed(0)} mV/h)`;
+      } else {
+        kBat.className = "kpi " + (Number.isFinite(vLast) && vLast <= 3500 ? "warn" : "");
+        if (Number.isFinite(vMin)) batSub += ` (min ${Math.round(vMin)})`;
+      }
       $("v-bat").textContent = Number.isFinite(vLast) ? `${Math.round(vLast)} mV (${pct}%)` : "N/A";
-      $("s-bat").textContent = Number.isFinite(vMin) ? `${Math.round(first.vbat)} → ${Math.round(last.vbat)} mV (min ${Math.round(vMin)})` : "--";
+      $("s-bat").textContent = batSub;
 
+      const kEnv = $("kpi-env");
+      const envWarn = qa.warn || (Number.isFinite(rhMax) && rhMax >= 85) || clips > 0;
+      kEnv.className = "kpi " + (envWarn ? "warn" : "ok");
       $("v-env").textContent = Number.isFinite(tMin) ? `${tMin.toFixed(1)}–${tMax.toFixed(1)} °C` : "N/A";
-      $("s-env").textContent = Number.isFinite(rhMin) ? `RH ${rhMin.toFixed(0)}–${rhMax.toFixed(0)}%` : "No SHTC3 data";
-      $("status-bar").textContent = `แสดงข้อมูล ${file} (${rows.length} แถว · อัปเดตล่าสุดถึง ${last.ts})`;
+      const envParts = [];
+      if (Number.isFinite(rhMin)) envParts.push(`RH ${rhMin.toFixed(0)}–${rhMax.toFixed(0)}%${rhMax >= 85 ? "!" : ""}`);
+      if (qa.valid) envParts.push(qa.warn ? `QA: Mask ${qa.totalMin}m` : "QA: OK");
+      if (clips > 0) envParts.push(`Clips: ${clips}`);
+      $("s-env").textContent = envParts.length ? envParts.join(" · ") : "No SHTC3 data";
+
+      const qaBanner = $("qa-banner");
+      const bannerParts = [];
+      if (qa.warn) {
+        bannerParts.push(
+          `<strong>Placement QA Warning — Local HF / Water Masking (${qa.totalMin} min, ${qa.pct.toFixed(1)}%):</strong> ` +
+          `พบเสียงซ่าความถี่สูงต่อเนื่องช่วง <strong>${qa.longestRange}</strong> (${qa.longestMin} min) — ควรตรวจสอบอ่างน้ำล้น/แหล่งน้ำใกล้ไมค์เพื่อไม่ให้กลบเสียงเตาฟู่ระดับอ่อน`
+        );
+      }
+      if (v3Stats.domCleanMins > 0) {
+        bannerParts.push(
+          `<strong>DOMESTIC_CLEANING_WINDOW (Sat 08:30–13:00 · ${v3Stats.domCleanMins} min):</strong> ` +
+          `วันเสาร์ช่วงเช้า–เที่ยงมีแม่บ้านทำความสะอาด (อาจมีเสียงปั๊มน้ำ/ฉีดน้ำล้างลาน/อุปกรณ์บ้านปะปน — ใช้สำหรับอ้างอิงบริบทและห้ามนำไปจูนเกณฑ์เตาฟู่)`
+        );
+      }
+      if (bannerParts.length > 0) {
+        qaBanner.hidden = false;
+        qaBanner.innerHTML = bannerParts.join("<br>");
+      } else {
+        qaBanner.hidden = true;
+      }
+
+      $("status-bar").textContent = `แสดงข้อมูล ${file} (${rows.length} แถว · ล่าสุด ${last.ts})`;
+      updateSyncBadge(fileMeta, last.tMs);
+    }
+
+    function positionTooltip(tipEl, ev, rect) {
+      tipEl.style.display = "block";
+      const px = ev.clientX - rect.left + 12;
+      const py = ev.clientY - rect.top - 30;
+      const maxX = Math.max(4, rect.width - tipEl.offsetWidth - 8);
+      tipEl.style.left = `${Math.max(4, Math.min(px, maxX))}px`;
+      tipEl.style.top = `${Math.max(4, py)}px`;
+    }
+
+    function selectMinute(rowIdx) {
+      if (!currentData || rowIdx < 0 || rowIdx >= currentData.rows.length) return;
+      selectedRowIdx = rowIdx;
+      $("panel-slice").hidden = false;
+      renderAllCharts();
+    }
+
+    function clearSelectedMinute() {
+      selectedRowIdx = -1;
+      $("panel-slice").hidden = true;
+      renderAllCharts();
+    }
+
+    function drawPinnedCrosshair(ctx, padL, padT, plotW, plotH, t0, span, rows) {
+      if (selectedRowIdx < 0 || selectedRowIdx >= rows.length) return;
+      const x = padL + ((rows[selectedRowIdx].tMs - t0) / span) * plotW;
+      if (x < padL || x > padL + plotW) return;
+      ctx.save();
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + plotH);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawSwimlane(canvas, tipEl, parsed) {
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      // Same padL / padR as Delta L90 and L90 so 00:00..24:00 align pixel-for-pixel vertically!
+      const padL = 52, padR = 54, padT = 8, padB = 24;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const { rows, quiet } = parsed;
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+
+      ctx.fillStyle = dark ? "#161b22" : "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+
+      const { t0, t1, isFullDay } = getTimeRange(rows);
+      const span = t1 - t0;
+
+      const lanes = [
+        { short: "Mode A", color: "#dc2626", bg: dark ? "rgba(220,38,38,0.12)" : "#fef2f2", test: (r) => r.v3Alert && r.v3Mode === "simmer_mid" },
+        { short: "Mode B", color: "#f97316", bg: dark ? "rgba(249,115,22,0.12)" : "#fff7ed", test: (r) => r.v3Alert && r.v3Mode === "high_fire" },
+        { short: "Water",  color: "#0ea5e9", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnWater },
+        { short: "Cicada", color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
+        { short: "AC/Trk", color: "#8b5cf6", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && (r.hnAc || r.hnDiesel) },
+        { short: "Insect", color: "#ec4899", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnInsect },
+      ];
+      const laneH = plotH / lanes.length;
+
+      // Lane backgrounds & subtle dividers
+      for (let li = 0; li < lanes.length; li++) {
+        const y0 = padT + li * laneH;
+        ctx.fillStyle = lanes[li].bg;
+        ctx.fillRect(padL, y0, plotW, laneH);
+        if (li > 0) {
+          ctx.strokeStyle = li === 2
+            ? (dark ? "#475569" : "#94a3b8")
+            : (dark ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.28)");
+          ctx.lineWidth = li === 2 ? 1.2 : 0.8;
+          ctx.beginPath();
+          ctx.moveTo(padL, y0);
+          ctx.lineTo(padL + plotW, y0);
+          ctx.stroke();
+        }
+      }
+
+      // Shade unrecorded leading/trailing regions + internal gaps > 5 min
+      ctx.fillStyle = dark ? "#21262d" : "#e5e7eb";
+      if (isFullDay && rows[0].tMs > t0 + 5 * 60000) {
+        const xFirst = padL + ((rows[0].tMs - t0) / span) * plotW;
+        ctx.fillRect(padL, padT, xFirst - padL, plotH);
+      }
+      const lastEndMs = rows[rows.length - 1].tMs + 60000;
+      if (isFullDay && lastEndMs < t1 - 5 * 60000) {
+        const xLast = padL + ((lastEndMs - t0) / span) * plotW;
+        ctx.fillRect(xLast, padT, (padL + plotW) - xLast, plotH);
+      }
+      for (let i = 1; i < rows.length; i++) {
+        if ((rows[i].tMs - rows[i - 1].tMs) > 5 * 60000) {
+          const x0 = padL + ((rows[i - 1].tMs - t0) / span) * plotW;
+          const x1 = padL + ((rows[i].tMs - t0) / span) * plotW;
+          ctx.fillRect(x0, padT, x1 - x0, plotH);
+        }
+      }
+
+      // Draw lane bars + per-lane minute counts on the right margin
+      const minW = Math.max(2.2, (60000 / span) * plotW + 0.6);
+      const laneCounts = new Int32Array(lanes.length);
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const x = padL + ((r.tMs - t0) / span) * plotW;
+        const nextDt = i + 1 < rows.length ? (rows[i + 1].tMs - r.tMs) : 60000;
+        const w = nextDt > 5 * 60000 ? minW : Math.max(minW, (nextDt / span) * plotW + 0.5);
+        for (let li = 0; li < lanes.length; li++) {
+          if (!lanes[li].test(r)) continue;
+          laneCounts[li]++;
+          const y = padT + li * laneH + laneH * 0.16;
+          ctx.fillStyle = lanes[li].color;
+          ctx.fillRect(x, y, w, laneH * 0.68);
+        }
+      }
+
+      drawPinnedCrosshair(ctx, padL, padT, plotW, plotH, t0, span, rows);
+
+      ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padL, padT, plotW, plotH);
+
+      // Left concise labels & right minute counts
+      ctx.font = "bold 10.5px system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+      for (let li = 0; li < lanes.length; li++) {
+        const ym = padT + (li + 0.5) * laneH;
+        ctx.textAlign = "right";
+        ctx.fillStyle = li < 2 ? lanes[li].color : (dark ? "#c9d1d9" : "#334155");
+        ctx.fillText(lanes[li].short, padL - 6, ym);
+        ctx.textAlign = "left";
+        ctx.fillStyle = laneCounts[li] > 0 ? (li < 2 ? lanes[li].color : (dark ? "#c9d1d9" : "#475569")) : (dark ? "#484f58" : "#94a3b8");
+        ctx.fillText(`${laneCounts[li]}m`, padL + plotW + 6, ym);
+      }
+
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.font = "11px system-ui, sans-serif";
+      drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, false);
+
+      const inspectSwim = (ev, pinOnHit) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = ((ev.clientX - rect.left) / rect.width) * W;
+        const cy = ((ev.clientY - rect.top) / rect.height) * H;
+        if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {
+          tipEl.style.display = "none";
+          return;
+        }
+        const targetMs = t0 + ((cx - padL) / plotW) * span;
+        const idxHit = findNearestRowIdx(rows, targetMs);
+        const r = rows[idxHit];
+        if (Math.abs(r.tMs - targetMs) > 5 * 60000) {
+          tipEl.textContent = `${fmtHm(targetMs)} · No Data / Power Off`;
+        } else {
+          const d4q = r.l90[18] - quiet[18];
+          const mk = r.marker ? " [*MARK*]" : "";
+          tipEl.textContent = `${fmtHm(r.tMs)} · ${r.clsTag} · Δ4k ${d4q >= 0 ? "+" : ""}${d4q.toFixed(1)} dB · prom4k ${r.prom4k >= 0 ? "+" : ""}${r.prom4k.toFixed(1)} dB${mk}`;
+          if (pinOnHit) selectMinute(idxHit);
+        }
+        positionTooltip(tipEl, ev, rect);
+      };
+      canvas.onpointermove = (ev) => inspectSwim(ev, false);
+      canvas.onpointerdown = (ev) => inspectSwim(ev, true);
+      canvas.onpointerleave = () => { tipEl.style.display = "none"; };
     }
 
     function drawSpectrogram(canvas, tipEl, parsed, isDelta) {
       const ctx = canvas.getContext("2d");
       const W = canvas.width, H = canvas.height;
-      const padL = 52, padR = 54, padT = isDelta ? 22 : 10, padB = 26;
+      const padL = 52, padR = 54, padT = isDelta ? 24 : 10, padB = 26;
       const plotW = W - padL - padR;
       const plotH = H - padT - padB;
       const { rows, nBands, quiet } = parsed;
@@ -819,12 +1593,12 @@
       const cmap = isDelta ? CMAP_RDBU_R : CMAP_MAGMA;
 
       if (!isDelta) {
-        $("meta-l90").textContent = `Contrast [${vmin.toFixed(0)}, ${vmax.toFixed(0)}] ${unitLbl} · Cyan frame = 2–5 kHz target`;
+        $("meta-l90").textContent = `Contrast [${vmin.toFixed(0)}, ${vmax.toFixed(0)}] ${unitLbl} · Cyan = 2–5 kHz · คลิก/แตะเพื่อดูสเปกตรัมรายนาที`;
       } else {
-        $("meta-delta").textContent = `Quiet baseline (full file): ${parsed.quietLabel} · Top strip = Red hf_alert · Range [-5, +12] dB`;
+        $("meta-delta").textContent = `Quiet baseline: ${parsed.quietLabel} · Top: Red=Mode A, Orange=Mode B, Cyan=*MARK*, Muted=Filtered · [-5, +12] dB`;
       }
 
-      // Fill plot background with gray so power-off gaps appear cleanly
+      // Fill plot background with gray so unrecorded hours & power-off gaps appear cleanly
       ctx.fillStyle = dark ? "#21262d" : "#e5e7eb";
       ctx.fillRect(padL, padT, plotW, plotH);
 
@@ -832,12 +1606,13 @@
       const minColW = Math.max(1.5, (60000 / span) * plotW + 0.6);
 
       for (let i = 0; i < rows.length; i++) {
-        const x = padL + ((rows[i].tMs - t0) / span) * plotW;
-        const nextDt = i + 1 < rows.length ? (rows[i + 1].tMs - rows[i].tMs) : 60000;
+        const r = rows[i];
+        const x = padL + ((r.tMs - t0) / span) * plotW;
+        const nextDt = i + 1 < rows.length ? (rows[i + 1].tMs - r.tMs) : 60000;
         const w = nextDt > 5 * 60000 ? minColW : Math.max(minColW, (nextDt / span) * plotW + 0.5);
 
         for (let b = 0; b < nBands; b++) {
-          const val = isDelta ? (rows[i].l90[b] - quiet[b]) : rows[i].l90[b];
+          const val = isDelta ? (r.l90[b] - quiet[b]) : r.l90[b];
           const norm = Math.max(0, Math.min(1, (val - vmin) / (vmax - vmin)));
           const ci = Math.round(norm * 255) * 3;
           ctx.fillStyle = `rgb(${cmap[ci]},${cmap[ci + 1]},${cmap[ci + 2]})`;
@@ -845,9 +1620,24 @@
           ctx.fillRect(x, y, w, bandH + 0.5);
         }
 
-        if (isDelta && rows[i].alert) {
-          ctx.fillStyle = "#dc2626";
-          ctx.fillRect(x, 4, Math.max(w, 2.5), padT - 7);
+        if (isDelta) {
+          // Top sub-strip (y=3..9): Manual *MARK* (cyan) or filtered non-target context (muted colors)
+          if (r.marker) {
+            ctx.fillStyle = "#38bdf8";
+            ctx.fillRect(x, 3, Math.max(w, 3.0), 6);
+          } else if (!r.v3Alert && r.clsKind !== "ambient") {
+            ctx.fillStyle = r.clsKind === "water" ? "#0ea5e9"
+              : r.clsKind === "cicada" ? "#eab308"
+              : r.clsKind === "ac" ? "#8b5cf6" : "#ec4899";
+            ctx.globalAlpha = 0.65;
+            ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
+            ctx.globalAlpha = 1.0;
+          }
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.2 (Dark Red = Mode A, Orange = Mode B)
+          if (r.v3Alert) {
+            ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
+            ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
+          }
         }
       }
 
@@ -863,6 +1653,9 @@
       ctx.moveTo(padL, yBot25); ctx.lineTo(padL + plotW, yBot25);
       ctx.stroke();
       ctx.restore();
+
+      // Pinned minute crosshair
+      drawPinnedCrosshair(ctx, padL, padT, plotW, plotH, t0, span, rows);
 
       // Plot frame & Y labels
       ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
@@ -880,7 +1673,6 @@
         ctx.fillText(BAND_LABELS[b], padL - 6, y);
       }
 
-      // Hourly X ticks (00:00..24:00 in full-day mode, or hourly with <1h fallback in zoom mode)
       drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, true);
 
       // Colorbar
@@ -897,8 +1689,7 @@
       ctx.fillText(`${vmax > 0 && isDelta ? "+" : ""}${vmax.toFixed(0)}`, cbX + cbW + 4, padT + 4);
       ctx.fillText(`${vmin.toFixed(0)}`, cbX + cbW + 4, padT + plotH - 4);
 
-      // Hover tooltip
-      canvas.onmousemove = (ev) => {
+      const handleInspect = (ev, pinOnHit) => {
         const rect = canvas.getBoundingClientRect();
         const cx = ((ev.clientX - rect.left) / rect.width) * W;
         const cy = ((ev.clientY - rect.top) / rect.height) * H;
@@ -907,22 +1698,190 @@
           return;
         }
         const targetMs = t0 + ((cx - padL) / plotW) * span;
-        const r = findNearestRow(rows, targetMs);
+        const idxHit = findNearestRowIdx(rows, targetMs);
+        const r = rows[idxHit];
         if (Math.abs(r.tMs - targetMs) > 5 * 60000) {
           tipEl.textContent = `${fmtHm(targetMs)} · No Data / Power Off`;
         } else {
           const b = Math.max(0, Math.min(nBands - 1, nBands - 1 - Math.floor((cy - padT) / bandH)));
           const v = isDelta ? (r.l90[b] - quiet[b]) : r.l90[b];
           const unit = isDelta ? "dB vs quiet" : unitLbl;
-          tipEl.textContent = `${fmtHm(r.tMs)} · ${BAND_LABELS[b]} Hz · ${isDelta && v >= 0 ? "+" : ""}${v.toFixed(1)} ${unit}${r.alert ? " [ALERT]" : ""}`;
+          const tags = ` · [${r.clsTag}]` + (r.marker ? " [*MARK*]" : "");
+          tipEl.textContent = `${fmtHm(r.tMs)} · ${BAND_LABELS[b]} Hz · ${isDelta && v >= 0 ? "+" : ""}${v.toFixed(1)} ${unit}${tags}`;
+          if (pinOnHit) selectMinute(idxHit);
         }
-        tipEl.style.display = "block";
-        const px = ev.clientX - rect.left + 12;
-        const py = ev.clientY - rect.top - 28;
-        tipEl.style.left = `${Math.min(px, rect.width - tipEl.offsetWidth - 8)}px`;
-        tipEl.style.top = `${Math.max(4, py)}px`;
+        positionTooltip(tipEl, ev, rect);
       };
-      canvas.onmouseleave = () => { tipEl.style.display = "none"; };
+
+      canvas.onpointermove = (ev) => handleInspect(ev, false);
+      canvas.onpointerdown = (ev) => handleInspect(ev, true);
+      canvas.onpointerleave = () => { tipEl.style.display = "none"; };
+    }
+
+    function drawSpectrumSlice(canvas, tipEl, parsed, rowIdx) {
+      if (rowIdx < 0 || rowIdx >= parsed.rows.length) return;
+      const r = parsed.rows[rowIdx];
+      const { nBands, hasLeq, quiet, floorVec } = parsed;
+      const unitLbl = r.unit || "dBFS";
+
+      $("slice-title").textContent = `26-Band 1/3-Octave Spectrum Slice — ${fmtHm(r.tMs)} (${r.ts})`;
+      $("btn-slice-prev").disabled = rowIdx <= 0;
+      $("btn-slice-next").disabled = rowIdx >= parsed.rows.length - 1;
+
+      const dip2k = r.l90[15] - r.l90[16];
+      const dip4k = r.l90[18] - r.l90[16];
+      const roll45 = r.l90[18] - r.l90[19];
+      const prom4k = r.prom4k;
+      const d4q = r.l90[18] - quiet[18];
+
+      const chips = [];
+      const clsStyle = r.v3Alert ? "alert" : (r.clsKind !== "ambient" ? "warn" : "ok");
+      chips.push(`<span class="metric-chip ${clsStyle}">${r.clsTag}</span>`);
+      if (r.marker) chips.push(`<span class="metric-chip mark">*MARK* Ground Truth</span>`);
+      chips.push(`<span class="metric-chip">Δ4k vs Quiet: ${d4q >= 0 ? "+" : ""}${d4q.toFixed(1)} dB</span>`);
+      chips.push(`<span class="metric-chip">prom_4k: ${prom4k >= 0 ? "+" : ""}${prom4k.toFixed(1)} dB</span>`);
+      chips.push(`<span class="metric-chip">4k–2.5k: ${dip4k >= 0 ? "+" : ""}${dip4k.toFixed(1)} dB</span>`);
+      chips.push(`<span class="metric-chip">2k–2.5k: ${dip2k >= 0 ? "+" : ""}${dip2k.toFixed(1)} dB</span>`);
+      chips.push(`<span class="metric-chip">4k–5k: ${roll45 >= 0 ? "+" : ""}${roll45.toFixed(1)} dB</span>`);
+      if (Number.isFinite(r.la90)) chips.push(`<span class="metric-chip">LA90 ${r.la90.toFixed(1)} ${unitLbl}</span>`);
+      if (Number.isFinite(r.temp)) chips.push(`<span class="metric-chip">${r.temp.toFixed(1)}°C / ${Number.isFinite(r.rh) ? r.rh.toFixed(0) : "--"}%</span>`);
+      if (Number.isFinite(r.vbat)) chips.push(`<span class="metric-chip">${Math.round(r.vbat)} mV</span>`);
+      $("slice-metrics").innerHTML = chips.join("");
+
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      const padL = 56, padR = 24, padT = 24, padB = 34;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+
+      ctx.fillStyle = dark ? "#161b22" : "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+
+      // Compute clean Y-axis bounds
+      let yMin = Infinity, yMax = -Infinity;
+      for (let b = 0; b < nBands; b++) {
+        yMin = Math.min(yMin, r.l90[b], quiet[b], floorVec ? floorVec[b] : Infinity);
+        yMax = Math.max(yMax, r.l90[b], hasLeq ? r.leq[b] : -Infinity, quiet[b]);
+      }
+      yMin = Math.floor((yMin - 3) / 5) * 5;
+      yMax = Math.ceil((yMax + 4) / 5) * 5;
+      if (yMax - yMin < 25) yMax = yMin + 25;
+      const toY = (v) => padT + (1 - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin)))) * plotH;
+
+      // Highlight 2k–5k target zone (bands 15..19)
+      const colW = plotW / nBands;
+      ctx.fillStyle = dark ? "rgba(56, 189, 248, 0.10)" : "rgba(14, 165, 233, 0.10)";
+      ctx.fillRect(padL + 15 * colW, padT, 5 * colW, plotH);
+
+      // Horizontal grid lines
+      ctx.strokeStyle = dark ? "rgba(148,163,184,0.16)" : "rgba(148,163,184,0.32)";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const yStep = (yMax - yMin) > 45 ? 10 : 5;
+      for (let v = yMin; v <= yMax; v += yStep) {
+        const y = toY(v);
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(padL + plotW, y);
+        ctx.stroke();
+        ctx.fillText(`${v}`, padL - 6, y);
+      }
+
+      // Solid L90 bars + hollow LEQ caps
+      const barPad = Math.max(2, colW * 0.15);
+      const barW = Math.max(4, colW - barPad * 2);
+      for (let b = 0; b < nBands; b++) {
+        const x = padL + b * colW + barPad;
+        const yL90 = toY(r.l90[b]);
+        const inTarget = b >= 15 && b <= 19;
+        ctx.fillStyle = inTarget
+          ? (r.v3Alert ? (r.v3Mode === "high_fire" ? "#f97316" : "#dc2626") : "#fb923c")
+          : (dark ? "#3b82f6" : "#2563eb");
+        ctx.globalAlpha = inTarget ? 0.90 : 0.72;
+        ctx.fillRect(x, yL90, barW, padT + plotH - yL90);
+        ctx.globalAlpha = 1.0;
+
+        if (hasLeq && r.leq[b] > r.l90[b] + 0.3) {
+          const yLeq = toY(r.leq[b]);
+          ctx.strokeStyle = dark ? "#e2e8f0" : "#1e293b";
+          ctx.lineWidth = 1.3;
+          ctx.strokeRect(x + 0.5, yLeq, barW - 1, Math.max(1.5, yL90 - yLeq));
+        }
+      }
+
+      // Dashed Quiet Baseline curve
+      ctx.save();
+      ctx.strokeStyle = "#10b981";
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      for (let b = 0; b < nBands; b++) {
+        const x = padL + (b + 0.5) * colW;
+        const y = toY(quiet[b]);
+        if (b === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Dotted Anechoic Self-Noise Floor curve (if valid)
+      if (floorVec) {
+        ctx.save();
+        ctx.strokeStyle = dark ? "#94a3b8" : "#64748b";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        for (let b = 0; b < nBands; b++) {
+          const x = padL + (b + 0.5) * colW;
+          const y = toY(floorVec[b]);
+          if (b === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Frame + Legend + X band labels
+      ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padL, padT, plotW, plotH);
+
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      for (let b = 0; b < nBands; b++) {
+        const x = padL + (b + 0.5) * colW;
+        ctx.fillText(BAND_LABELS[b], x, padT + plotH + 7);
+      }
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = dark ? "#cbd5e1" : "#334155";
+      ctx.fillText(
+        `Bar = L90 (${unitLbl})  |  Outline = LEQ  |  Green Dash = Quiet Baseline  |  Gray Dot = Self-Noise Floor  |  Shaded = 2–5 kHz Target`,
+        padL + 6,
+        6
+      );
+
+      const inspectBar = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = ((ev.clientX - rect.left) / rect.width) * W;
+        const cy = ((ev.clientY - rect.top) / rect.height) * H;
+        if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {
+          tipEl.style.display = "none";
+          return;
+        }
+        const b = Math.max(0, Math.min(nBands - 1, Math.floor((cx - padL) / colW)));
+        const dq = r.l90[b] - quiet[b];
+        const leqTxt = hasLeq ? ` · LEQ ${r.leq[b].toFixed(1)} (Crest +${(r.leq[b] - r.l90[b]).toFixed(1)})` : "";
+        tipEl.textContent = `${BAND_LABELS[b]} Hz · L90 ${r.l90[b].toFixed(1)} ${unitLbl} (${dq >= 0 ? "+" : ""}${dq.toFixed(1)} vs quiet)${leqTxt}`;
+        positionTooltip(tipEl, ev, rect);
+      };
+      canvas.onpointermove = inspectBar;
+      canvas.onpointerdown = inspectBar;
+      canvas.onpointerleave = () => { tipEl.style.display = "none"; };
     }
 
     function drawEnvTrend(canvas, parsed) {
@@ -979,6 +1938,8 @@
       plotLine((r) => r.vbat, 3200, 4250, "#3b82f6", 1.7);
       plotLine((r) => r.temp, 18, 42, "#f97316", 1.9);
 
+      drawPinnedCrosshair(ctx, padL, padT, plotW, plotH, t0, span, rows);
+
       ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
       ctx.lineWidth = 1;
       ctx.strokeRect(padL, padT, plotW, plotH);
@@ -999,7 +1960,7 @@
       drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, false);
 
       const tipEnv = $("tip-env");
-      canvas.onmousemove = (ev) => {
+      const inspectEnv = (ev, pinOnHit) => {
         const rect = canvas.getBoundingClientRect();
         const cx = ((ev.clientX - rect.left) / rect.width) * W;
         const cy = ((ev.clientY - rect.top) / rect.height) * H;
@@ -1008,7 +1969,8 @@
           return;
         }
         const targetMs = t0 + ((cx - padL) / plotW) * span;
-        const r = findNearestRow(rows, targetMs);
+        const idxHit = findNearestRowIdx(rows, targetMs);
+        const r = rows[idxHit];
         if (Math.abs(r.tMs - targetMs) > 5 * 60000) {
           tipEnv.textContent = `${fmtHm(targetMs)} · No Data / Power Off`;
         } else {
@@ -1016,20 +1978,135 @@
           const rhStr = Number.isFinite(r.rh) ? `${r.rh.toFixed(0)}%` : "N/A";
           const vbStr = Number.isFinite(r.vbat) ? `${Math.round(r.vbat)} mV` : "N/A";
           tipEnv.textContent = `${fmtHm(r.tMs)} · Temp ${tStr} · RH ${rhStr} · VBAT ${vbStr}`;
+          if (pinOnHit) selectMinute(idxHit);
         }
-        tipEnv.style.display = "block";
-        const px = ev.clientX - rect.left + 12;
-        const py = ev.clientY - rect.top - 28;
-        tipEnv.style.left = `${Math.min(px, rect.width - tipEnv.offsetWidth - 8)}px`;
-        tipEnv.style.top = `${Math.max(4, py)}px`;
+        positionTooltip(tipEnv, ev, rect);
       };
-      canvas.onmouseleave = () => { tipEnv.style.display = "none"; };
+      canvas.onpointermove = (ev) => inspectEnv(ev, false);
+      canvas.onpointerdown = (ev) => inspectEnv(ev, true);
+      canvas.onpointerleave = () => { tipEnv.style.display = "none"; };
+    }
+
+    function exportPngSnapshot() {
+      if (!currentData) return;
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      const dev = $("device-select").value || "device";
+      const file = $("file-select").value || "log.csv";
+      const hasSlice = selectedRowIdx >= 0 && !$("panel-slice").hidden;
+      const hasQa = !$("qa-banner").hidden;
+
+      const W = 1328;
+      const pad = 24;
+      const headerH = 56;
+      const kpiH = 88;
+      const qaH = hasQa ? 42 : 0;
+      const gap = 16;
+      const secHead = 26;
+
+      const panels = [
+        { title: "Event Classification Swimlane (Classifier v3.2 SSoT)", meta: "Red=Mode A · Orange=Mode B · Blue=Rain/Water · Yellow=Cicada · Purple=AC/Diesel · Pink=Insects", cv: $("cv-swim") },
+        { title: "Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence", meta: $("meta-delta").textContent, cv: $("cv-delta") },
+      ];
+      if (hasSlice) {
+        panels.push({ title: $("slice-title").textContent, meta: "", cv: $("cv-slice") });
+      }
+      panels.push({ title: "1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)", meta: $("meta-l90").textContent, cv: $("cv-l90") });
+      panels.push({ title: "Battery Voltage, Ambient Temp & Relative Humidity (SHTC3)", meta: "Orange = Temp (°C) · Teal = RH (%) · Blue = VBAT (mV)", cv: $("cv-env") });
+
+      let totalH = pad + headerH + kpiH + (hasQa ? qaH + gap : 0) + gap;
+      for (const p of panels) totalH += secHead + p.cv.height + gap;
+      totalH += pad;
+
+      const out = document.createElement("canvas");
+      out.width = W;
+      out.height = totalH;
+      const ctx = out.getContext("2d");
+
+      ctx.fillStyle = dark ? "#0d1117" : "#f6f8fa";
+      ctx.fillRect(0, 0, W, totalH);
+
+      // Header
+      let y = pad;
+      ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
+      ctx.font = "bold 22px system-ui, -apple-system, sans-serif";
+      ctx.textBaseline = "top";
+      ctx.fillText(`NoiseEventLogger — ${file} (${dev})`, pad, y);
+      ctx.fillStyle = dark ? "#8b949e" : "#59636e";
+      ctx.font = "13px system-ui, -apple-system, sans-serif";
+      ctx.fillText(`${$("status-bar").textContent}  ·  ${$("sync-badge").textContent}`, pad, y + 30);
+      y += headerH;
+
+      // 4 KPI Cards
+      const kpiDefs = [
+        { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.2)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
+        { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
+      ];
+      const cw = (W - pad * 2 - gap * 3) / 4;
+      kpiDefs.forEach((k, i) => {
+        const x = pad + i * (cw + gap);
+        const cls = $(k.id).className;
+        const accent = cls.includes("alert") ? "#dc2626" : cls.includes("warn") ? "#d97706" : cls.includes("ok") ? "#16a34a" : "#0969da";
+        ctx.fillStyle = dark ? "#161b22" : "#ffffff";
+        ctx.fillRect(x, y, cw, kpiH);
+        ctx.strokeStyle = dark ? "#30363d" : "#d0d7de";
+        ctx.strokeRect(x, y, cw, kpiH);
+        ctx.fillStyle = accent;
+        ctx.fillRect(x, y, cw, 4);
+        ctx.fillStyle = dark ? "#8b949e" : "#59636e";
+        ctx.font = "bold 11px system-ui, sans-serif";
+        ctx.fillText(k.lbl, x + 12, y + 12);
+        ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
+        ctx.font = "bold 21px system-ui, sans-serif";
+        ctx.fillText(k.v, x + 12, y + 31);
+        ctx.fillStyle = dark ? "#8b949e" : "#59636e";
+        ctx.font = "11.5px system-ui, sans-serif";
+        ctx.fillText(k.s.slice(0, 44), x + 12, y + 62);
+      });
+      y += kpiH + gap;
+
+      if (hasQa) {
+        ctx.fillStyle = dark ? "#2a2112" : "#fef3c7";
+        ctx.fillRect(pad, y, W - pad * 2, qaH);
+        ctx.fillStyle = "#d97706";
+        ctx.fillRect(pad, y, 4, qaH);
+        ctx.fillStyle = dark ? "#fde68a" : "#78350f";
+        ctx.font = "bold 12.5px system-ui, sans-serif";
+        ctx.fillText($("qa-banner").textContent.slice(0, 145), pad + 14, y + 13);
+        y += qaH + gap;
+      }
+
+      for (const p of panels) {
+        ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
+        ctx.font = "bold 14px system-ui, sans-serif";
+        ctx.fillText(p.title, pad, y + 4);
+        if (p.meta) {
+          ctx.fillStyle = dark ? "#8b949e" : "#59636e";
+          ctx.font = "12px system-ui, sans-serif";
+          ctx.textAlign = "right";
+          ctx.fillText(p.meta, W - pad, y + 5);
+          ctx.textAlign = "left";
+        }
+        ctx.drawImage(p.cv, pad, y + secHead);
+        y += secHead + p.cv.height + gap;
+      }
+
+      const stem = file.replace(/\.csv$/i, "");
+      const a = document.createElement("a");
+      a.download = `${stem}_web_snapshot.png`;
+      a.href = out.toDataURL("image/png");
+      a.click();
     }
 
     function renderAllCharts() {
       if (!currentData) return;
-      drawSpectrogram($("cv-l90"), $("tip-l90"), currentData, false);
+      drawSwimlane($("cv-swim"), $("tip-swim"), currentData);
       drawSpectrogram($("cv-delta"), $("tip-delta"), currentData, true);
+      if (selectedRowIdx >= 0 && selectedRowIdx < currentData.rows.length) {
+        drawSpectrumSlice($("cv-slice"), $("tip-slice"), currentData, selectedRowIdx);
+      }
+      drawSpectrogram($("cv-l90"), $("tip-l90"), currentData, false);
       drawEnvTrend($("cv-env"), currentData);
     }
 
@@ -1037,6 +2114,7 @@
       const dev = $("device-select").value;
       const file = $("file-select").value;
       if (!dev || !file) return;
+      updateDayNavButtons();
       $("status-bar").textContent = `กำลังโหลด ${dev}/${file}...`;
       const url = `api/logs.php?action=download&device=${encodeURIComponent(dev)}&file=${encodeURIComponent(file)}`;
       const res = await fetch(url, { headers: apiHeaders(), cache: "no-store" });
@@ -1051,7 +2129,10 @@
         return;
       }
       currentData = parsed;
-      updateKpis(parsed, file);
+      currentFileMeta = allFiles.find((f) => f.device === dev && f.file === file) || null;
+      selectedRowIdx = -1;
+      $("panel-slice").hidden = true;
+      updateKpis(parsed, file, currentFileMeta);
       renderAllCharts();
     }
 
@@ -1071,11 +2152,14 @@
       loadSelectedFile();
     });
     $("file-select").addEventListener("change", loadSelectedFile);
+    $("btn-prev-day").addEventListener("click", () => stepDay(-1));
+    $("btn-next-day").addEventListener("click", () => stepDay(1));
     $("btn-axis-mode").addEventListener("click", () => {
       fullDayAxis = !fullDayAxis;
       $("btn-axis-mode").textContent = fullDayAxis ? "Axis: 00:00–24:00" : "Axis: Zoom Data";
       renderAllCharts();
     });
+    $("btn-export-png").addEventListener("click", exportPngSnapshot);
     $("btn-refresh").addEventListener("click", fetchFileList);
     $("btn-download").addEventListener("click", () => {
       const dev = $("device-select").value, file = $("file-select").value;
@@ -1085,8 +2169,27 @@
       localStorage.removeItem(STORAGE_KEY);
       token = "";
       currentData = null;
+      currentFileMeta = null;
+      selectedRowIdx = -1;
       $("token-input").value = "";
       showAuth();
+    });
+
+    $("btn-slice-prev").addEventListener("click", () => {
+      if (selectedRowIdx > 0) selectMinute(selectedRowIdx - 1);
+    });
+    $("btn-slice-next").addEventListener("click", () => {
+      if (currentData && selectedRowIdx < currentData.rows.length - 1) selectMinute(selectedRowIdx + 1);
+    });
+    $("btn-slice-close").addEventListener("click", clearSelectedMinute);
+
+    document.addEventListener("keydown", (e) => {
+      if ($("app-view").hidden) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepDay(-1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); stepDay(1); }
+      else if (e.key === "Escape" && selectedRowIdx >= 0) clearSelectedMinute();
     });
 
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAllCharts);

@@ -1,13 +1,23 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "3.1",
   "project": "NoiseEventLogger",
-  "detector_ssot_version": "v0.5.2-py-ac-filter",
-  "updated_at": "2026-12-10T14:00:00+07:00",
+  "detector_ssot_version": "v0.6.1-dualmode-v32",
+  "updated_at": "2026-12-19T21:55:00+07:00",
   "timezone": "Asia/Bangkok (+07:00)",
   "site": {
     "logger_location": "Front Yard (Outdoor) / Bedroom (Indoor Overnight Charging)",
     "target_property": "Opposite Property",
-    "hardware": "Waveshare ESP32-S3-RLCD-4.2 Acoustic Logger (26x 1/3-octave bands, 63 Hz - 20 kHz, 1-min resolution)"
+    "hardware": "Waveshare ESP32-S3-RLCD-4.2 Acoustic Logger (26x 1/3-octave bands, 63 Hz - 20 kHz, 1-min resolution)",
+    "recurring_confounders": [
+      {
+        "tag": "DOMESTIC_CLEANING_WINDOW",
+        "schedule": "Every Saturday 08:30-13:00 (+07:00)",
+        "day_of_week": "Saturday",
+        "window_local": ["08:30", "13:00"],
+        "sources": ["water_pump", "carport_hose_wash", "vacuum_or_domestic_appliances"],
+        "tuning_policy": "Exclude from burner threshold tuning to prevent overfitting; tag explicitly in reports and dashboard."
+      }
+    ]
   },
   "label_taxonomy": {
     "indoor_charging": "Device indoors on USB charger (often includes bedroom Inverter A/C 16 kHz PWM carrier)",
@@ -15,6 +25,17 @@
     "indoor_bedroom_ac_or_snoring": "Overnight indoor bedroom low-frequency A/C or snoring activity",
     "burner_clean": "Confirmed audible high-pressure gas burner in clean outdoor ambient",
     "burner_water_masked": "Confirmed audible gas burner overlapping with nearby solar fountain / water spray",
+    "burner_simmer_mid": "Mode A true gas burner (v3.2): steady L90 2k+4k (l90_4k >= -81.8 dBFS, d4_25 >= 2.5 dB, prom_4k >= 2.0 dB, d2_25 >= 1.0 dB, l90_10k <= -80.0 dBFS, no crest_4k cap, low bands quiet)",
+    "burner_high_fire": "Mode B true gas burner (v3.2): High-fire narrow peak (l90_4k >= -76.5 dBFS, 4k-5k >= 1.8, 4k-3.15k >= 1.5, cr4 <= 5.5, cr5 <= 5.0) OR causal-5m Broadband Daytime (s4k >= -81.6, s2k >= -83.3, s4k-s10k >= 3.0, s2k-s10k >= 1.5, s4k-s1k6 >= 1.2, s4k-s2k >= 0.8, cr4 <= 6.0, l90_63 <= -64.0, persist >= 6m) OR Sustained Roar (s4k >= -77.5, s2k >= -83.1, s4k-s10k >= 5.5, s4k-s6k3 >= 1.8, cr4 <= 5.5, persist >= 7m); all gated by l90_10k <= -80.0 dBFS",
+    "housekeeping_cleaning": "Recurring Saturday 08:30-13:00 domestic cleaning activity (water pump, vacuum/2.5 kHz appliance bump, indoor/yard housekeeping; tagged DOMESTIC_CLEANING_WINDOW)",
+    "housekeeping_cleaning_water": "Recurring Saturday 08:30-13:00 domestic cleaning water spray / carport wash / rinsing tail (elevated 10-16 kHz floor; NOT gas burner)",
+    "heavy_rain": "Heavy rainfall (rh_pct >= 96% or broadband lift l90_1k > -77 and l90_12k5 > -74 dBFS)",
+    "high_pressure_water_spray": "High-pressure water spray / washing even at low RH (l90_12k5 > -70, l90_16k > -62, l90_10k > -72 dBFS)",
+    "cicada_or_close_bird_3k15": "Cicada or close bird peaking at 3.15 kHz (l90_3k15 > l90_4k + 1.5 dB and l90_3k15 > -70 dBFS)",
+    "morning_birds": "Early morning bird chorus (06:15-08:00, elevated 3.15k-5k crest > 5.5 dB)",
+    "heavy_ac_condenser": "Heavy outdoor A/C condenser load (l90_63 > -65, l90_250 > -74, l90_1k > -78 dBFS)",
+    "garbage_truck_diesel": "Heavy diesel garbage truck idle/pass (l90_63 > -62, l90_250 < -76, crest_4k > 6.5 dB)",
+    "unverified_motor_pump": "Unverified motor/pump candidate — excluded from negative training set until visually/audibly confirmed",
     "burner_medium_throttled": "Confirmed moderate/throttled true gas burner with odor (broad 4-6.3 kHz hump: 4k-5k ~+1.1 dB, 5k/6.3k +1.8..+2.0 dB above 2.5k, 2k-2.5k ~+0.8 dB)",
     "burner_low_simmer": "Reduced/simmer burner level above evening floor (future ML target)",
     "burner_very_faint": "Very faint simmer audible only from middle of street (below mic SNR threshold)",
@@ -314,6 +335,227 @@
         { "start": "17:45", "end": "17:49", "label": "brief_rain", "notes": "Brief rain shower: flat broadband lift 800 Hz - 16 kHz (+11..+16 dB), RH 70-71%, slight Temp drop" },
         { "start": "18:27", "end": "23:46", "label": "ultrasonic_16k", "notes": "Evening/nighttime 16 kHz ultrasonic activity" },
         { "start": "19:08", "end": "19:58", "label": "hallway_inverter_ac_rampdown", "notes": "Hallway Inverter A/C narrow 4 kHz tone (4k-5k +2.1..+4.0 dB, 5k-2.5k ~0 dB) ramping down and cutting off sharply at 20:00" }
+      ]
+    },
+    {
+      "date": "2026-12-10",
+      "day_of_week": "Thursday",
+      "csv": "logs/2026-12-10.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "11:46:00",
+      "fountain_status": "off",
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_reject_windows": [
+          { "start": "13:10", "end": "13:34", "label": "garbage_truck_diesel", "expected_fp": 0 }
+        ],
+        "exclude_from_negative_training": [
+          { "start": "12:24", "end": "12:29", "label": "unverified_motor_pump" }
+        ]
+      },
+      "segments": [
+        { "start": "12:24", "end": "12:29", "label": "unverified_motor_pump", "do_not_train_as_negative": true, "notes": "Unverified motor/pump candidate — do NOT treat as confirmed hard negative" },
+        { "start": "12:38", "end": "12:54", "label": "burner_high_fire", "notes": "Midday burner activity (Mode A/B transition)" },
+        { "start": "13:10", "end": "13:34", "label": "garbage_truck_diesel", "notes": "Diesel garbage truck: l90_63 > -62 dBFS, l90_250 < -76 dBFS, crest_4k > 6.5 dB" }
+      ]
+    },
+    {
+      "date": "2026-12-11",
+      "day_of_week": "Friday",
+      "csv": "logs/2026-12-11.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "10:05:00",
+      "fountain_status": "off",
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_detect_windows": [
+          { "start": "11:02", "end": "11:11", "label": "burner_high_fire", "min_active_min": 4 }
+        ],
+        "must_reject_windows": [
+          { "start": "16:45", "end": "19:00", "label": "heavy_ac_condenser", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "10:13", "end": "10:51", "label": "burner_simmer_mid", "notes": "Morning burner warm-up & mid-fire run" },
+        { "start": "11:02", "end": "11:11", "label": "burner_high_fire", "notes": "Confirmed High-fire roaring peak (3.15k-5k roar, l90_4k up to -72.5 dBFS, peak alternating 4k/5k)" },
+        { "start": "16:45", "end": "19:00", "label": "heavy_ac_condenser", "notes": "Heavy outdoor A/C condenser: l90_63 ~-61.2, l90_250 ~-71.8, l90_1k ~-75.8 dBFS" }
+      ]
+    },
+    {
+      "date": "2026-12-12",
+      "day_of_week": "Saturday",
+      "csv": "logs/2026-12-12.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "domestic_cleaning_water_saturday",
+      "domestic_cleaning_window": ["08:30", "13:00"],
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "regression": {
+        "expected_confirmed_min": 0,
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 },
+          { "start": "08:52", "end": "09:09", "label": "housekeeping_cleaning_water", "expected_fp": 0 },
+          { "start": "12:34", "end": "13:09", "label": "housekeeping_cleaning_water", "expected_fp": 0 },
+          { "start": "21:00", "end": "23:59", "label": "heavy_ac_condenser", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "06:15", "end": "08:00", "label": "morning_birds", "notes": "Morning bird chorus (high 4k/5k crest)" },
+        { "start": "08:52", "end": "09:09", "label": "housekeeping_cleaning_water", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning water/pump activity (DOMESTIC_CLEANING_WINDOW)" },
+        { "start": "12:34", "end": "13:09", "label": "housekeeping_cleaning_water", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning carport wash + tail 13:05-13:09 (NOT gas burner; rejected cleanly by l90_10k <= -80.0 dBFS guard)" },
+        { "start": "21:00", "end": "23:59", "label": "heavy_ac_condenser", "notes": "Heavy late-night A/C condenser: l90_63 ~-62.2, l90_250 ~-69.8, l90_1k ~-75.9 dBFS" }
+      ]
+    },
+    {
+      "date": "2026-12-13",
+      "day_of_week": "Sunday",
+      "csv": "logs/2026-12-13.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "off",
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "regression": {
+        "expected_confirmed_min": 0,
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 },
+          { "start": "09:00", "end": "12:30", "label": "morning_birds", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "06:15", "end": "08:00", "label": "morning_birds", "notes": "Dense morning bird chorus (elevated 3.15k/5k crest)" },
+        { "start": "09:00", "end": "12:30", "label": "morning_birds", "notes": "User-confirmed no-burner negative control day despite loud daytime birds/cicadas peaking up to -68.3 dBFS @ 4 kHz (0 FP required)" }
+      ]
+    },
+    {
+      "date": "2026-12-14",
+      "day_of_week": "Monday",
+      "csv": "logs/2026-12-14.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "hose_wash_1419_1426",
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_detect_windows": [
+          { "start": "13:10", "end": "17:24", "label": "burner_simmer_mid", "min_active_min": 100 }
+        ],
+        "must_reject_windows": [
+          { "start": "14:19", "end": "14:26", "label": "high_pressure_water_spray", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "13:10", "end": "17:24", "label": "burner_simmer_mid", "notes": "Confirmed continuous afternoon gas burner (2k+4k Mode A with Mode B high-fire peaks; interrupted briefly by water spray 14:19-14:26)" },
+        { "start": "14:19", "end": "14:26", "label": "high_pressure_water_spray", "notes": "High-pressure water spray at low RH (53%): l90_10k -64.9, l90_12k5 -62.5, l90_16k -55.0 dBFS" }
+      ]
+    },
+    {
+      "date": "2026-12-15",
+      "day_of_week": "Tuesday",
+      "csv": "logs/2026-12-15.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "off",
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_detect_windows": [
+          { "start": "19:50", "end": "20:13", "label": "burner_simmer_mid", "min_active_min": 10 }
+        ]
+      },
+      "segments": [
+        { "start": "19:50", "end": "20:13", "label": "burner_simmer_mid", "notes": "Confirmed evening gas burner co-occurring with 16 kHz insects (-53 dBFS) spilling into 12.5 kHz (-78 dBFS); recovered via prom_4k = l90_4k - 0.5*(l90_2k5 + l90_10k)" }
+      ]
+    },
+    {
+      "date": "2026-12-16",
+      "day_of_week": "Wednesday",
+      "csv": "logs/2026-12-16.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "off",
+      "is_negative_control": false,
+      "true_burner_present": false,
+      "regression": {
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 }
+        ]
+      },
+      "segments": []
+    },
+    {
+      "date": "2026-12-17",
+      "day_of_week": "Thursday",
+      "csv": "logs/2026-12-17.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "off",
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "regression": {
+        "expected_confirmed_min": 0,
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 }
+        ]
+      },
+      "segments": []
+    },
+    {
+      "date": "2026-12-18",
+      "day_of_week": "Friday",
+      "csv": "logs/2026-12-18.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "heavy_rain_1337_1446",
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_detect_windows": [
+          { "start": "16:07", "end": "17:51", "label": "burner_simmer_mid", "min_active_min": 60 }
+        ],
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 },
+          { "start": "13:37", "end": "14:46", "label": "heavy_rain", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "13:37", "end": "14:46", "label": "heavy_rain", "notes": "Heavy rainfall: broadband lift l90_1k ~-74.5 and l90_12k5 ~-71.4 dBFS (RH peaking >= 96%)" },
+        { "start": "16:07", "end": "17:51", "label": "burner_simmer_mid", "notes": "Confirmed continuous afternoon gas burner (2k+4k Mode A: d4_25 +4.5 dB, prom_4k +5.1 dB, d2_25 +2.8 dB)" }
+      ]
+    },
+    {
+      "date": "2026-12-19",
+      "day_of_week": "Saturday",
+      "csv": "logs/2026-12-19.csv",
+      "firmware_phase": "Phase 5 v0.5.2 -> Phase 6 Keep-Alive Batch Sync",
+      "outdoor_start": "00:00:00",
+      "fountain_status": "domestic_cleaning_water_1232_1246",
+      "domestic_cleaning_window": ["08:30", "13:00"],
+      "is_negative_control": false,
+      "true_burner_present": true,
+      "regression": {
+        "must_detect_windows": [
+          { "start": "13:51", "end": "17:04", "label": "burner_simmer_mid", "min_active_min": 100 },
+          { "start": "18:32", "end": "20:06", "label": "burner_simmer_mid", "min_active_min": 80 }
+        ],
+        "must_reject_windows": [
+          { "start": "06:15", "end": "08:00", "label": "morning_birds", "expected_fp": 0 },
+          { "start": "12:32", "end": "12:46", "label": "housekeeping_cleaning", "expected_fp": 0 },
+          { "start": "17:18", "end": "17:26", "label": "cicada_or_close_bird_3k15", "expected_fp": 0 },
+          { "start": "20:07", "end": "20:37", "label": "ultrasonic_16k", "expected_fp": 0 }
+        ]
+      },
+      "segments": [
+        { "start": "09:00", "end": "13:50", "label": "burner_high_fire", "domestic_cleaning_window": true, "notes": "User-confirmed gas burner audible since ~09:00 overlapping Saturday DOMESTIC_CLEANING_WINDOW (08:30-13:00); do NOT tune thresholds directly on 08:30-13:00" },
+        { "start": "11:00", "end": "11:50", "label": "housekeeping_cleaning", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning 2.5 kHz appliance bump (-80.4 dBFS) overlapping daytime burner" },
+        { "start": "12:32", "end": "12:46", "label": "housekeeping_cleaning", "domestic_cleaning_window": true, "notes": "Saturday domestic cleaning high-pressure water spray: l90_10k -62.1, l90_12k5 -57.8, l90_16k -49.8 dBFS (RH 65%)" },
+        { "start": "13:51", "end": "17:45", "label": "burner_simmer_mid", "notes": "Confirmed afternoon gas burner session (Mode A Twin-Peak + Mode B Broadband recovery across 15:30-16:15)" },
+        { "start": "17:18", "end": "17:26", "label": "cicada_or_close_bird_3k15", "notes": "Cicada/close bird peaking at 3.15 kHz (-63.8 dBFS, > 4k + 3.7 dB)" },
+        { "start": "18:32", "end": "20:06", "label": "burner_simmer_mid", "notes": "User-confirmed continuous evening gas burner (NO Inverter A/C running) co-occurring with 16 kHz insects (-53.4 dBFS); steady 2k+4k cr4=0.6 dB recovered via insect-immune prom_4k" },
+        { "start": "20:07", "end": "20:37", "label": "burner_low_simmer", "notes": "Burner throttled down (-3.7 dB cliff at 20:07 to -84.4 dBFS @ 4 kHz, +2.2 dB above quiet floor) overlapping 16 kHz night insects; below rule SNR threshold (0 alert expected)" }
       ]
     }
   ]

@@ -49,43 +49,68 @@ static constexpr float UNDER_RANGE_MARGIN_DB = 1.5f; // Within 1.5 dB of floor
 static constexpr uint8_t OCTAVE_BAND_COUNT = 26;
 static constexpr uint8_t SECONDS_PER_MINUTE = 60;
 
-// --- 2 kHz - 5 kHz Dual-Path Twin-Peak Gas Burner Detector (v0.5.2 SSoT) ---
-// Single Source of Truth shared with tools/analyze_noise_log.py.
-// Evaluates 1-minute raw L90 using the Twin-Peak (2 kHz + 4 kHz with 2.5 kHz
-// dip and 5 kHz roll-off) signature via Path A (Clean) OR Path B (Water-Masked)
-// before multi-minute L90 persistence. Rejects 8 kHz crickets, 16-20 kHz
-// ultrasonic insects, standalone fountain/overflow basin, and late-night A/C.
+// --- 2 kHz - 5 kHz Dual-Mode Gas Burner Detector (v3.2 SSoT) ---
+// Single Source of Truth shared with tools/acoustic_classifier.py & web/index.html.
+// Uses insect-immune 4 kHz prominence: prom_4k = l90_4k - 0.5 * (l90_2k5 + l90_10k),
+// 10 kHz cleaning/water floor guard (<= -80.0 dBFS), Mode A (Simmer/Mid 2k+4k),
+// Mode B (High-Fire Narrow Peak OR Causal-5m Broadband Daytime / Sustained Roar),
+// and 5 physical Hard Negative vetoes.
+static constexpr float BURNER_MAX_10K_DBFS         = -80.0f; // Reject elevated 10 kHz water/cleaning floor
 
-// Path A: Clean Gas Burner (burner_clean)
-static constexpr float BURNER_MIN_EMERG_DB =
-    5.0f; // max(ex_3k15, ex_4k) >= 5.0 dB
-static constexpr float BURNER_MIN_4K_EMERG_DB = 4.5f;   // ex_4k >= 4.5 dB
-static constexpr float BURNER_MIN_2K_EMERG_DB = 4.0f;   // ex_2k >= 4.0 dB
-static constexpr float BURNER_MIN_DIP_4K_2K5_DB = 0.0f; // l90_4k - l90_2k5 >= 0.0 dB
-static constexpr float BURNER_MIN_ROLL_4K_5K_DB = 1.0f; // l90_4k - l90_5k >= 1.0 dB
-static constexpr float BURNER_MIN_HUMP_HF_DB =
-    3.0f; // max(3k15, 4k) - avg(10k, 12k5) >= 3.0 dB
-static constexpr float BURNER_MIN_HUMP_6K3_DB =
-    1.5f; // max(3k15, 4k) - 6k3 >= 1.5 dB
-static constexpr float BURNER_MAX_HF_SPRAY_EX_DB =
-    4.0f; // avg(ex_10k, ex_12k5) <= 4.0 dB
+// Mode A: Simmer / Mid-fire (2 kHz + 4 kHz steady L90; no crest_4k cap)
+static constexpr float MODE_A_MIN_4K_DBFS          = -81.8f; // l90_4k >= -81.8 dBFS (@ +33 dB)
+static constexpr float MODE_A_MIN_D4_25_DB         =   2.5f; // l90_4k - l90_2k5 >= 2.5 dB
+static constexpr float MODE_A_MIN_PROM_4K_DB       =   2.0f; // prom_4k >= 2.0 dB
+static constexpr float MODE_A_MIN_D2_25_DB         =   1.0f; // l90_2k - l90_2k5 >= 1.0 dB
 
-// Path B: Water-Masked Gas Burner (burner_water_masked — burner + fountain overlap)
-static constexpr float BURNER_WM_MIN_4K_EMERG_DB = 5.0f;   // ex_4k >= 5.0 dB
-static constexpr float BURNER_WM_MIN_2K_EMERG_DB = 4.5f;   // ex_2k >= 4.5 dB
-static constexpr float BURNER_WM_MIN_DIP_2K_2K5_DB = 1.8f; // l90_2k - l90_2k5 >= 1.8 dB
-static constexpr float BURNER_WM_MIN_DIP_4K_2K5_DB = 2.0f; // l90_4k - l90_2k5 >= 2.0 dB
-static constexpr float BURNER_WM_MIN_ROLL_4K_5K_DB = 0.8f; // l90_4k - l90_5k >= 0.8 dB
-static constexpr float BURNER_WM_MIN_HUMP_HF_DB = 0.5f;    // max(3k15, 4k) - avg(10k, 12k5) >= 0.5 dB
-static constexpr float BURNER_WM_MAX_HF_REF_EX_DB = 7.0f;  // avg(ex_10k, ex_12k5) <= 7.0 dB
+// Mode B1: High-fire Narrow Peak (prominent 4 kHz peak above 3.15k & 5k)
+static constexpr float MODE_B_MIN_4K_DBFS          = -76.5f; // l90_4k >= -76.5 dBFS (@ +33 dB)
+static constexpr float MODE_B_MIN_D4_25_DB         =   5.0f; // l90_4k - l90_2k5 >= 5.0 dB
+static constexpr float MODE_B_MIN_PROM_4K_DB       =   5.0f; // prom_4k >= 5.0 dB
+static constexpr float MODE_B_MIN_ROLL_4K_5K_DB    =   1.8f; // l90_4k - l90_5k >= 1.8 dB
+static constexpr float MODE_B_MIN_DIFF_4K_3K15_DB  =   1.5f; // l90_4k - l90_3k15 >= 1.5 dB
+static constexpr float MODE_B_MAX_CREST_4K_DB      =   5.5f; // leq_4k - l90_4k <= 5.5 dB
+static constexpr float MODE_B_MAX_CREST_5K_DB      =   5.0f; // leq_5k - l90_5k <= 5.0 dB
+
+// Mode B2 (Broadband Daytime 2k+4k) & B3 (Sustained Roar) — causal 5-min trailing median
+static constexpr uint8_t MODE_B_MEDIAN_WIN         =   5U;
+static constexpr uint8_t MODE_B_MEDIAN_MIN_PERIODS =   3U;
+static constexpr float MODE_B_MAX_63_DBFS          = -64.0f; // Reject diesel/motor idle @ 63 Hz
+static constexpr float MODE_B_BROAD_MIN_4K_DBFS    = -81.6f; // s4k >= -81.6 dBFS
+static constexpr float MODE_B_BROAD_MIN_2K_DBFS    = -83.3f; // s2k >= -83.3 dBFS
+static constexpr float MODE_B_BROAD_MIN_4K_10K_DB  =   3.0f; // s4k - s10k >= 3.0 dB
+static constexpr float MODE_B_BROAD_MIN_2K_10K_DB  =   1.5f; // s2k - s10k >= 1.5 dB
+static constexpr float MODE_B_BROAD_MIN_4K_1K6_DB  =   1.2f; // s4k - s1k6 >= 1.2 dB
+static constexpr float MODE_B_BROAD_MIN_4K_2K_DB   =   0.8f; // s4k - s2k >= 0.8 dB
+static constexpr float MODE_B_BROAD_MAX_CREST_4K   =   6.0f; // median crest_4k <= 6.0 dB
+static constexpr float MODE_B_ROAR_MIN_4K_DBFS     = -77.5f; // s4k >= -77.5 dBFS
+static constexpr float MODE_B_ROAR_MIN_2K_DBFS     = -83.1f; // s2k >= -83.1 dBFS
+static constexpr float MODE_B_ROAR_MIN_4K_10K_DB   =   5.5f; // s4k - s10k >= 5.5 dB
+static constexpr float MODE_B_ROAR_MIN_4K_6K3_DB   =   1.8f; // s4k - s6k3 >= 1.8 dB
+static constexpr float MODE_B_ROAR_MAX_CREST_4K    =   5.5f; // median crest_4k <= 5.5 dB
+
+// Physical Hard Negative Vetoes (normalized to +33.0 dB reference via AnechoicGainShiftDb())
+static constexpr float HN_RAIN_MIN_RH_PCT          =  96.0f; // Heavy rain: rh_pct >= 96%
+static constexpr float HN_RAIN_MIN_1K_DBFS         = -77.0f; // Heavy rain broadband: 1k > -77
+static constexpr float HN_RAIN_MIN_12K5_DBFS       = -74.0f; //   AND 12.5k > -74 dBFS
+static constexpr float HN_SPRAY_MIN_10K_DBFS       = -72.0f; // High-pressure water spray: 10k > -72
+static constexpr float HN_SPRAY_MIN_12K5_DBFS      = -70.0f; //   AND 12.5k > -70
+static constexpr float HN_SPRAY_MIN_16K_DBFS       = -62.0f; //   AND 16k > -62 dBFS
+static constexpr float HN_CICADA_DIFF_DB           =   1.5f; // Cicada/bird: 3.15k > 4k + 1.5 dB
+static constexpr float HN_CICADA_MIN_3K15_DBFS     = -70.0f; //   AND 3.15k > -70 dBFS
+static constexpr float HN_HEAVY_AC_63_DBFS         = -65.0f; // Heavy AC condenser: 63 Hz > -65
+static constexpr float HN_HEAVY_AC_250_DBFS        = -74.0f; //   AND 250 Hz > -74 dBFS
+static constexpr float HN_DIESEL_63_DBFS           = -62.0f; // Diesel truck: 63 Hz > -62
+static constexpr float HN_DIESEL_250_MAX_DBFS      = -76.0f; //   AND 250 Hz < -76
+static constexpr float HN_DIESEL_MIN_CREST_4K_DB   =   6.5f; //   AND crest_4k > 6.5 dB
 
 // Multi-minute L90 persistence & Local HF Masking QA thresholds
-static constexpr uint8_t BURNER_MIN_CONSEC_MINS =
-    3U; // Consecutive candidate mins to alert
-static constexpr uint8_t BURNER_GRACE_DIP_MINS =
-    1U; // Max 1-min masked dip while core peak >= 5.0 dB
-static constexpr float MASKING_HF_REF_EX_DB = 4.5f; // Placement QA: hf_ref_ex > 4.5 dB
-static constexpr float MASKING_6K3_EX_DB = 8.0f;    // Placement QA: ex_6k3 > 8.0 dB
+static constexpr uint8_t BURNER_MIN_CONSEC_MINS       = 3U;  // Mode A / B1 confirm after >= 3 hits
+static constexpr uint8_t BURNER_BROAD_MIN_CONSEC_MINS = 6U;  // Mode B2 Broadband confirm after >= 6 hits
+static constexpr uint8_t BURNER_ROAR_MIN_CONSEC_MINS  = 7U;  // Mode B3 Roar confirm after >= 7 hits
+static constexpr uint8_t BURNER_GRACE_DIP_MINS        = 2U;  // Bridge <= 2-min gap (never bridges hard_reject)
+static constexpr float MASKING_HF_REF_EX_DB        = 4.5f;   // Placement QA: hf_ref_ex > 4.5 dB
+static constexpr float MASKING_6K3_EX_DB           = 8.0f;   // Placement QA: ex_6k3 > 8.0 dB
 
 // Compile-time Phase 2/4 diagnostics
 #define RUN_DSP_SELF_TEST 1
@@ -131,9 +156,9 @@ static constexpr uint32_t BATCH_SYNC_OUTDOOR_INTERVAL_MS = 2UL * 3600UL * 1000UL
 static constexpr uint32_t BATCH_SYNC_CHARGE_INTERVAL_MS  = 15UL * 60UL * 1000UL;  // 15m while charging/USB
 static constexpr uint32_t BATCH_SYNC_CHARGE_VBAT_MV      = 4120U;                 // Charging voltage threshold
 static constexpr uint32_t BATCH_SYNC_MIN_VBAT_MV         = 3500U;                 // Skip periodic Wi-Fi sync if low bat
-static constexpr size_t   BATCH_SYNC_CHUNK_BYTES         = 12288U;                // 12 KB line-aligned upload chunk
+static constexpr size_t   BATCH_SYNC_CHUNK_BYTES         = 32768U;                // 32 KB line-aligned PSRAM chunk
 static constexpr uint8_t  BATCH_SYNC_MAX_FILES_PER_RUN   = 7U;                    // Sync up to 7 newest daily CSVs
-static constexpr uint16_t BATCH_SYNC_HTTP_TIMEOUT_MS     = 8000U;                 // TLS connect/read timeout
+static constexpr uint16_t BATCH_SYNC_HTTP_TIMEOUT_MS     = 15000U;                // TLS connect/read timeout
 static constexpr uint32_t KEY_SYNC_LONG_PRESS_MS         = 1500UL;                // Hold KEY >= 1.5s to trigger SYNC NOW
 
 // --- Phase 5: SHTC3 Ambient Temperature & Humidity Sensor (0x70) ---

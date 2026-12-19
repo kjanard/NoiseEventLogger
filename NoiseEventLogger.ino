@@ -228,10 +228,12 @@ void refreshUiSnapshotAndDraw(uint32_t vbat_mv) {
     s_uiState.env_ok = true;
     s_uiState.temp_c = env.temp_c;
     s_uiState.rh_pct = env.rh_pct;
+    DspOctave_SetAmbientRh(env.rh_pct);
   } else {
     s_uiState.env_ok = false;
     s_uiState.temp_c = 0.0f;
     s_uiState.rh_pct = 0.0f;
+    DspOctave_SetAmbientRh(NAN);
   }
 
   DisplayUi_Render(s_uiState);

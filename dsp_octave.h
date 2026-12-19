@@ -43,9 +43,9 @@ typedef struct {
 } SecondReport_t;
 
 typedef enum : uint8_t {
-  HF_MODE_NONE         = 0,
-  HF_MODE_CLEAN        = 1,
-  HF_MODE_WATER_MASKED = 2,
+  HF_MODE_NONE       = 0,
+  HF_MODE_SIMMER_MID = 1,  // Mode A: 2 kHz + 4 kHz steady L90
+  HF_MODE_HIGH_FIRE  = 2,  // Mode B: Prominent 4 kHz roaring peak
 } HfDetectMode_t;
 
 typedef struct {
@@ -100,6 +100,12 @@ bool DspOctave_RunSelfTest(OctaveSelfTestResult_t *out_result);
  * Reset sliding window, A-weighting IIR states, F/S detectors, and 1s/1m accumulators.
  */
 void DspOctave_ResetState();
+
+/**
+ * Publish latest SHTC3 ambient relative humidity (%RH, or NAN if unavailable) from Core 0
+ * for the Heavy Rain (rh_pct >= 96%) veto inside Core 1's 1-minute burner detector.
+ */
+void DspOctave_SetAmbientRh(float rh_pct);
 
 /**
  * Push a hop of mono 16-bit PCM samples into the sliding 4096-sample FFT window
