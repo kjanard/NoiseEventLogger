@@ -1,0 +1,20 @@
+Options -Indexes
+
+RewriteEngine On
+
+# Forward Authorization header to PHP (required on CGI/FastCGI shared hosting)
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
+
+# Block direct HTTP access to raw data directory and config files
+RewriteRule ^data(/|$) - [F,L]
+
+<FilesMatch "^(config(\.example)?|_common)\.php$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

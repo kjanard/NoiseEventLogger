@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>NoiseEventLogger — Cloud Acoustic Dashboard</title>
+  <style>
+    :root {
+      --bg-light: #f6f8fa;
+      --bg-dark: #0d1117;
+      --surface-light: #ffffff;
+      --surface-dark: #161b22;
+      --surface-alt-light: #f0f3f6;
+      --surface-alt-dark: #1c232d;
+      --border-light: #d0d7de;
+      --border-dark: #30363d;
+      --text-light: #1f2328;
+      --text-dark: #e6edf3;
+      --muted-light: #59636e;
+      --muted-dark: #8b949e;
+      --accent-light: #0969da;
+      --accent-dark: #38bdf8;
+      --danger-light: #cf222e;
+      --danger-dark: #f87171;
+      --ok-light: #1a7f37;
+      --ok-dark: #4ade80;
+      --warn-light: #9a6700;
+      --warn-dark: #fbbf24;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --danger: var(--danger-light);
+      --ok: var(--ok-light);
+      --warn: var(--warn-light);
+
+      color-scheme: light dark;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --danger: var(--danger-dark);
+        --ok: var(--ok-dark);
+        --warn: var(--warn-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+      }
+    }
+
+    html {
+      accent-color: var(--accent);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0; }
+
+    .container {
+      max-inline-size: 1360px;
+      margin-inline: auto;
+      padding: clamp(0.75rem, 2vw, 1.5rem);
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-block-end: 1rem;
+      border-block-end: 1px solid var(--border);
+      margin-block-end: 1rem;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: clamp(1.15rem, 2.2vw, 1.5rem);
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      margin: 0.15rem 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    select, input, button {
+      font: inherit;
+      font-size: 0.88rem;
+      padding: 0.45rem 0.75rem;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    button {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button:hover:not(:disabled) { filter: brightness(1.06); }
+
+    .auth-card {
+      max-inline-size: 420px;
+      margin: 4rem auto;
+      padding: 1.5rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+    }
+    .auth-card h2 { margin-block: 0 0.4rem; font-size: 1.2rem; }
+    .auth-card p { margin-block: 0 1rem; color: var(--muted); font-size: 0.9rem; }
+    .auth-form { display: grid; gap: 0.75rem; }
+    .auth-form label { font-size: 0.85rem; font-weight: 600; display: grid; gap: 0.3rem; }
+    .auth-form .row-check { display: flex; align-items: center; gap: 0.45rem; font-weight: 400; }
+    .error-msg { color: var(--danger); font-size: 0.85rem; min-block-size: 1.2em; margin: 0; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.75rem;
+      margin-block-end: 1rem;
+    }
+
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      padding: 0.85rem 1rem;
+      border-block-start: 4px solid var(--accent);
+    }
+    .kpi.alert { border-block-start-color: var(--danger); }
+    .kpi.ok { border-block-start-color: var(--ok); }
+    .kpi.warn { border-block-start-color: var(--warn); }
+    .kpi .label { font-size: 0.76rem; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.03em; }
+    .kpi .value { font-size: 1.55rem; font-weight: 800; margin-block: 0.2rem; }
+    .kpi .sub { font-size: 0.8rem; color: var(--muted); }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      padding: 0.85rem 1rem;
+      margin-block-end: 1rem;
+    }
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      margin-block-end: 0.55rem;
+    }
+    .panel-head h2 { margin: 0; font-size: 0.98rem; }
+    .panel-head .meta { font-size: 0.8rem; color: var(--muted); }
+
+    .canvas-wrap {
+      position: relative;
+      inline-size: 100%;
+    }
+    canvas.chart {
+      display: block;
+      inline-size: 100%;
+      block-size: auto;
+      border-radius: 0.35rem;
+      cursor: crosshair;
+    }
+    .tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      font-size: 0.78rem;
+      padding: 0.35rem 0.55rem;
+      border-radius: 0.35rem;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      white-space: nowrap;
+      z-index: 10;
+      display: none;
+    }
+
+    .status-bar {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-block-end: 0.75rem;
+    }
+
+    /* Accessible responsive table per Modern Web Guidance */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(440px, 65vh);
+      container-type: inline-size;
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+    }
+    .table-wrapper:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    table.files-table {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.86rem;
+      --label-1: "File";
+      --label-2: "Device";
+      --label-3: "Size";
+      --label-4: "Last Synced";
+      --label-5: "Actions";
+    }
+    table.files-table caption {
+      text-align: start;
+      padding: 0.55rem 0.75rem;
+      font-weight: 700;
+      font-size: 0.88rem;
+      background: var(--surface-alt);
+      border-block-end: 1px solid var(--border);
+    }
+    table.files-table thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+      background: var(--surface-alt);
+    }
+    table.files-table th,
+    table.files-table td {
+      padding: 0.55rem 0.75rem;
+      text-align: start;
+      border-block-end: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.files-table tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      background: var(--surface);
+      font-weight: 600;
+      z-index: 1;
+    }
+    table.files-table tbody tr:hover td,
+    table.files-table tbody tr:hover th {
+      background: var(--surface-alt);
+    }
+    table.files-table .actions-cell {
+      display: flex;
+      gap: 0.4rem;
+    }
+    .btn-sm {
+      padding: 0.25rem 0.55rem;
+      font-size: 0.8rem;
+    }
+
+    @container (width < 600px) {
+      table.files-table,
+      table.files-table thead,
+      table.files-table tbody,
+      table.files-table tr,
+      table.files-table th,
+      table.files-table td {
+        display: block;
+      }
+      table.files-table thead { display: none; }
+      table.files-table tr {
+        margin: 0.6rem;
+        border: 1px solid var(--border);
+        border-radius: 0.5rem;
+        overflow: hidden;
+      }
+      table.files-table tbody th {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 2;
+        background: var(--surface-alt);
+      }
+      table.files-table td { white-space: normal; }
+      table.files-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; color: var(--muted); }
+      table.files-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; color: var(--muted); }
+      table.files-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; color: var(--muted); }
+      table.files-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; color: var(--muted); }
+    }
+
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <section id="auth-view" class="auth-card" hidden>
+      <h2>NoiseEventLogger</h2>
+      <p>กรอก Viewer Token หรือ Upload Token เพื่อดูข้อมูลสเปกตรัมและดาวน์โหลดไฟล์ CSV จาก ESP32-S3</p>
+      <form id="auth-form" class="auth-form">
+        <label>
+          Access Token
+          <input id="token-input" type="password" autocomplete="current-password" required placeholder="Enter token...">
+        </label>
+        <label class="row-check">
+          <input id="remember-token" type="checkbox" checked>
+          จำ Token ไว้ในเบราว์เซอร์เครื่องนี้
+        </label>
+        <button type="submit" class="primary">เข้าสู่ Dashboard</button>
+        <p id="auth-error" class="error-msg" role="alert"></p>
+      </form>
+    </section>
+
+    <main id="app-view" hidden>
+      <header class="topbar">
+        <div class="brand">
+          <h1>NoiseEventLogger — Cloud Viewer</h1>
+          <p>26-Band IEC 61260 1/3-Octave (63 Hz – 20 kHz) · ESP32-S3 Incremental Batch Sync</p>
+        </div>
+        <div class="controls">
+          <select id="device-select" aria-label="Select device"></select>
+          <select id="file-select" aria-label="Select daily CSV log"></select>
+          <button id="btn-axis-mode" type="button" title="สลับระหว่างแกนเวลาเต็มวัน 00:00–24:00 กับซูมเฉพาะช่วงที่มีข้อมูล">Axis: 00:00–24:00</button>
+          <button id="btn-refresh" type="button">Refresh</button>
+          <button id="btn-download" type="button" class="primary">Download CSV</button>
+          <button id="btn-logout" type="button">Sign Out</button>
+        </div>
+      </header>
+
+      <div id="status-bar" class="status-bar" aria-live="polite">กำลังโหลดรายการไฟล์...</div>
+
+      <section class="kpi-grid" aria-label="Daily summary metrics">
+        <article class="kpi" id="kpi-window">
+          <div class="label">Log Window</div>
+          <div class="value" id="v-window">--</div>
+          <div class="sub" id="s-window">--</div>
+        </article>
+        <article class="kpi" id="kpi-alert">
+          <div class="label">On-Device Alerts (2–5 kHz)</div>
+          <div class="value" id="v-alert">--</div>
+          <div class="sub" id="s-alert">--</div>
+        </article>
+        <article class="kpi" id="kpi-bat">
+          <div class="label">Battery (18650)</div>
+          <div class="value" id="v-bat">--</div>
+          <div class="sub" id="s-bat">--</div>
+        </article>
+        <article class="kpi" id="kpi-env">
+          <div class="label">SHTC3 Temp / RH</div>
+          <div class="value" id="v-env">--</div>
+          <div class="sub" id="s-env">--</div>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>1/3-Octave L90 Spectrogram (63 Hz – 20 kHz)</h2>
+          <span class="meta" id="meta-l90">Contrast [-88, -65] dBFS · Cyan frame = 2–5 kHz target</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="cv-l90" class="chart" width="1280" height="340"></canvas>
+          <div id="tip-l90" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Delta L90 vs Quietest 30-min Baseline (+dB = Louder)</h2>
+          <span class="meta" id="meta-delta">Top strip = Red hf_alert · Range [-5, +12] dB</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="cv-delta" class="chart" width="1280" height="350"></canvas>
+          <div id="tip-delta" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Battery Voltage, Ambient Temp &amp; Relative Humidity (SHTC3)</h2>
+          <span class="meta">Orange = Temp (°C) · Teal = RH (%) · Blue = VBAT (mV)</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="cv-env" class="chart" width="1280" height="220"></canvas>
+          <div id="tip-env" class="tooltip"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div tabindex="0" role="region" aria-labelledby="files-caption" class="table-wrapper">
+          <table class="files-table">
+            <caption id="files-caption">Synced Daily CSV Logs on Server</caption>
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Device</th>
+                <th>Size</th>
+                <th>Last Synced (Local)</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="files-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+  (() => {
+    const STORAGE_KEY = "noiselog_viewer_token_v1";
+    const BANDS_26 = [
+      "63","80","100","125","160","200","250","315",
+      "400","500","630","800","1k","1k25","1k6","2k",
+      "2k5","3k15","4k","5k","6k3","8k","10k","12k5","16k","20k"
+    ];
+    const BAND_LABELS = [
+      "63","80","100","125","160","200","250","315",
+      "400","500","630","800","1k","1.25k","1.6k","2k",
+      "2.5k","3.15k","4k","5k","6.3k","8k","10k","12.5k","16k","20k"
+    ];
+
+    // Precomputed 256-entry Magma & RdBu_r colormaps
+    function buildColormap(stops) {
+      const lut = new Uint8Array(256 * 3);
+      for (let i = 0; i < 256; i++) {
+        const t = i / 255;
+        let s0 = stops[0], s1 = stops[stops.length - 1];
+        for (let k = 0; k < stops.length - 1; k++) {
+          if (t >= stops[k][0] && t <= stops[k + 1][0]) {
+            s0 = stops[k]; s1 = stops[k + 1]; break;
+          }
+        }
+        const f = s1[0] === s0[0] ? 0 : (t - s0[0]) / (s1[0] - s0[0]);
+        lut[i * 3]     = Math.round(s0[1] + (s1[1] - s0[1]) * f);
+        lut[i * 3 + 1] = Math.round(s0[2] + (s1[2] - s0[2]) * f);
+        lut[i * 3 + 2] = Math.round(s0[3] + (s1[3] - s0[3]) * f);
+      }
+      return lut;
+    }
+
+    const CMAP_MAGMA = buildColormap([
+      [0.00,   0,   0,   4],
+      [0.20,  37,  17,  89],
+      [0.42, 114,  31, 129],
+      [0.64, 182,  54, 121],
+      [0.82, 241,  96,  93],
+      [0.93, 254, 175, 119],
+      [1.00, 252, 253, 191],
+    ]);
+
+    const CMAP_RDBU_R = buildColormap([
+      [0.00,   5,  48,  97],
+      [0.18,  33, 102, 172],
+      [0.34, 103, 169, 207],
+      [0.47, 209, 229, 240],
+      [0.50, 247, 247, 247],
+      [0.62, 253, 219, 199],
+      [0.78, 239, 138,  98],
+      [0.90, 178,  24,  43],
+      [1.00, 103,   0,  31],
+    ]);
+
+    let token = "";
+    let allFiles = [];
+    let currentData = null;
+    let fullDayAxis = true;
+
+    const $ = (id) => document.getElementById(id);
+
+    function apiHeaders() {
+      return { "Authorization": `Bearer ${token}`, "X-Sync-Token": token };
+    }
+
+    function showAuth(msg = "") {
+      $("app-view").hidden = true;
+      $("auth-view").hidden = false;
+      $("auth-error").textContent = msg;
+    }
+
+    function showApp() {
+      $("auth-view").hidden = true;
+      $("app-view").hidden = false;
+    }
+
+    function formatBytes(b) {
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+      return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function fmtHm(ms) {
+      const d = new Date(ms);
+      return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+
+    function getTimeRange(rows) {
+      const firstMs = rows[0].tMs;
+      const lastMs = rows[rows.length - 1].tMs;
+      if (fullDayAxis) {
+        const d0 = new Date(firstMs);
+        const d1 = new Date(lastMs);
+        if (d0.getFullYear() === d1.getFullYear() && d0.getMonth() === d1.getMonth() && d0.getDate() === d1.getDate()) {
+          const dayStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), 0, 0, 0, 0).getTime();
+          return { t0: dayStart, t1: dayStart + 24 * 3600000, isFullDay: true };
+        }
+      }
+      return { t0: firstMs, t1: Math.max(lastMs + 60000, firstMs + 60000), isFullDay: false };
+    }
+
+    function findNearestRow(rows, targetMs) {
+      let lo = 0, hi = rows.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (rows[mid].tMs < targetMs) lo = mid + 1; else hi = mid;
+      }
+      if (lo > 0 && Math.abs(rows[lo - 1].tMs - targetMs) < Math.abs(rows[lo].tMs - targetMs)) {
+        return rows[lo - 1];
+      }
+      return rows[lo];
+    }
+
+    function drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, drawTickMarks) {
+      const span = t1 - t0;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      if (isFullDay) {
+        for (let h = 0; h <= 24; h++) {
+          const x = padL + (h / 24) * plotW;
+          if (drawTickMarks) {
+            ctx.beginPath();
+            ctx.moveTo(x, padT + plotH);
+            ctx.lineTo(x, padT + plotH + 4);
+            ctx.stroke();
+          }
+          ctx.fillText(h === 24 ? "24:00" : `${String(h).padStart(2, "0")}:00`, x, padT + plotH + 6);
+        }
+        return;
+      }
+      const firstHr = new Date(t0);
+      firstHr.setMinutes(0, 0, 0);
+      if (firstHr.getTime() < t0) firstHr.setHours(firstHr.getHours() + 1);
+      const stepHrs = span > 18 * 3600000 ? 2 : 1;
+      let tickCount = 0;
+      for (let t = firstHr.getTime(); t <= t1; t += stepHrs * 3600000) {
+        const x = padL + ((t - t0) / span) * plotW;
+        if (drawTickMarks) {
+          ctx.beginPath();
+          ctx.moveTo(x, padT + plotH);
+          ctx.lineTo(x, padT + plotH + 4);
+          ctx.stroke();
+        }
+        ctx.fillText(fmtHm(t), x, padT + plotH + 6);
+        tickCount++;
+      }
+      if (tickCount === 0) {
+        ctx.fillText(fmtHm(t0), padL + 16, padT + plotH + 6);
+        ctx.fillText(fmtHm(t1), padL + plotW - 16, padT + plotH + 6);
+      }
+    }
+
+    async function fetchFileList() {
+      $("status-bar").textContent = "กำลังโหลดรายการไฟล์จากเซิร์ฟเวอร์...";
+      const res = await fetch("api/logs.php?action=list", { headers: apiHeaders(), cache: "no-store" });
+      if (res.status === 401 || res.status === 403) {
+        localStorage.removeItem(STORAGE_KEY);
+        token = "";
+        showAuth("Token ไม่ถูกต้องหรือหมดสิทธิ์ กรุณาลองใหม่");
+        return false;
+      }
+      if (!res.ok) {
+        $("status-bar").textContent = `โหลดรายการไฟล์ไม่สำเร็จ (HTTP ${res.status})`;
+        return false;
+      }
+      const data = await res.json();
+      allFiles = data.files || [];
+      showApp();
+
+      const devSel = $("device-select");
+      const prevDev = devSel.value;
+      devSel.innerHTML = "";
+      const devs = data.devices && data.devices.length ? data.devices : ["(no devices)"];
+      for (const dev of devs) {
+        const opt = document.createElement("option");
+        opt.value = dev;
+        opt.textContent = dev;
+        devSel.appendChild(opt);
+      }
+      if (prevDev && devs.includes(prevDev)) devSel.value = prevDev;
+
+      renderFileSelectorsAndTable();
+      if (allFiles.length === 0) {
+        $("status-bar").textContent = "ยังไม่มีไฟล์ CSV บนเซิร์ฟเวอร์ — รอ ESP32 ซิงก์รอบแรกหรือสั่ง SYNC";
+        return true;
+      }
+      await loadSelectedFile();
+      return true;
+    }
+
+    function renderFileSelectorsAndTable() {
+      const dev = $("device-select").value;
+      const filtered = allFiles.filter((f) => f.device === dev);
+      const fileSel = $("file-select");
+      const prevFile = fileSel.value;
+      fileSel.innerHTML = "";
+      for (const f of filtered) {
+        const opt = document.createElement("option");
+        opt.value = f.file;
+        opt.textContent = `${f.file} (${formatBytes(f.size_bytes)})`;
+        fileSel.appendChild(opt);
+      }
+      if (prevFile && filtered.some((f) => f.file === prevFile)) {
+        fileSel.value = prevFile;
+      }
+
+      const tbody = $("files-tbody");
+      tbody.innerHTML = "";
+      for (const f of allFiles) {
+        const tr = document.createElement("tr");
+        const th = document.createElement("th");
+        th.textContent = f.file;
+        const tdDev = document.createElement("td");
+        tdDev.textContent = f.device;
+        const tdSz = document.createElement("td");
+        tdSz.textContent = formatBytes(f.size_bytes);
+        const tdMt = document.createElement("td");
+        tdMt.textContent = new Date(f.mtime * 1000).toLocaleString();
+        const tdAct = document.createElement("td");
+        tdAct.className = "actions-cell";
+
+        const bView = document.createElement("button");
+        bView.type = "button";
+        bView.className = "btn-sm";
+        bView.textContent = "View";
+        bView.addEventListener("click", () => {
+          $("device-select").value = f.device;
+          renderFileSelectorsAndTable();
+          $("file-select").value = f.file;
+          loadSelectedFile();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+
+        const bDl = document.createElement("button");
+        bDl.type = "button";
+        bDl.className = "btn-sm";
+        bDl.textContent = "CSV";
+        bDl.addEventListener("click", () => downloadCsv(f.device, f.file));
+
+        tdAct.append(bView, bDl);
+        tr.append(th, tdDev, tdSz, tdMt, tdAct);
+        tbody.appendChild(tr);
+      }
+    }
+
+    async function downloadCsv(device, file) {
+      const url = `api/logs.php?action=download&device=${encodeURIComponent(device)}&file=${encodeURIComponent(file)}&download=1`;
+      const res = await fetch(url, { headers: apiHeaders() });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = file;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }
+
+    function parseCsv(text) {
+      const lines = text.trim().split(/\r?\n/);
+      if (lines.length < 2) return null;
+      const hdr = lines[0].split(",").map((s) => s.trim());
+      const idx = (name) => hdr.indexOf(name);
+      const has26 = idx("l90_20k") >= 0;
+      const nBands = has26 ? 26 : 24;
+      const l90Idx = BANDS_26.slice(0, nBands).map((b) => idx(`l90_${b}`));
+      const iTs = idx("ts"), iAlert = idx("hf_alert"), iBand = idx("hf_band_hz");
+      const iVbat = idx("vbat_mv"), iTemp = idx("temp_c"), iRh = idx("rh_pct");
+      const iLa90 = idx("la90"), iGain = idx("gain_db"), iCal = idx("cal_db"), iUnit = idx("unit");
+
+      const rows = [];
+      for (let r = 1; r < lines.length; r++) {
+        if (!lines[r]) continue;
+        const cols = lines[r].split(",");
+        if (cols.length < hdr.length - 2) continue;
+        const tMs = Date.parse(cols[iTs]);
+        if (!Number.isFinite(tMs)) continue;
+        const l90 = new Float32Array(nBands);
+        let ok = true;
+        for (let b = 0; b < nBands; b++) {
+          const v = parseFloat(cols[l90Idx[b]]);
+          if (!Number.isFinite(v)) { ok = false; break; }
+          l90[b] = v;
+        }
+        if (!ok) continue;
+        rows.push({
+          tMs,
+          ts: cols[iTs],
+          alert: iAlert >= 0 ? cols[iAlert] === "1" : false,
+          band: iBand >= 0 ? cols[iBand] : "",
+          vbat: iVbat >= 0 ? parseFloat(cols[iVbat]) : NaN,
+          temp: iTemp >= 0 ? parseFloat(cols[iTemp]) : NaN,
+          rh: iRh >= 0 ? parseFloat(cols[iRh]) : NaN,
+          la90: iLa90 >= 0 ? parseFloat(cols[iLa90]) : NaN,
+          gain: iGain >= 0 ? parseFloat(cols[iGain]) : 33.0,
+          cal: iCal >= 0 ? parseFloat(cols[iCal]) : 0.0,
+          unit: iUnit >= 0 && cols[iUnit] ? cols[iUnit].trim() : "dBFS",
+          l90,
+        });
+      }
+      if (!rows.length) return null;
+      rows.sort((a, b) => a.tMs - b.tMs);
+
+      // Compute auto-quietest 30-min baseline prioritizing 2-5 kHz quietness
+      const win = Math.min(30, rows.length);
+      let bestEnd = win - 1, bestScore = Infinity;
+      for (let i = win - 1; i < rows.length; i++) {
+        if ((rows[i].tMs - rows[i - win + 1].tMs) > (win + 15) * 60000) continue;
+        let sum = 0;
+        for (let k = i - win + 1; k <= i; k++) {
+          const l = rows[k].l90;
+          const m25 = (l[15] + l[16] + l[17] + l[18] + l[19]) / 5;
+          sum += 0.65 * m25 + 0.35 * l[18];
+        }
+        const sc = sum / win;
+        if (sc < bestScore) { bestScore = sc; bestEnd = i; }
+      }
+      const qStart = Math.max(0, bestEnd - win + 1);
+      const quiet = new Float32Array(nBands);
+      for (let b = 0; b < nBands; b++) {
+        const vals = [];
+        for (let k = qStart; k <= bestEnd; k++) vals.push(rows[k].l90[b]);
+        vals.sort((a, b2) => a - b2);
+        quiet[b] = vals[Math.floor(vals.length / 2)];
+      }
+      const quietLabel = `${fmtHm(rows[qStart].tMs)}–${fmtHm(rows[bestEnd].tMs)}`;
+      return { rows, nBands, quiet, quietLabel };
+    }
+
+    function updateKpis(parsed, file) {
+      const { rows } = parsed;
+      const first = rows[0], last = rows[rows.length - 1];
+      let gaps = 0;
+      let alerts = 0;
+      let vMin = Infinity, vMax = -Infinity;
+      let tMin = Infinity, tMax = -Infinity, rhMin = Infinity, rhMax = -Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        if (i > 0 && (rows[i].tMs - rows[i - 1].tMs) > 5 * 60000) gaps++;
+        if (rows[i].alert) alerts++;
+        if (Number.isFinite(rows[i].vbat)) { vMin = Math.min(vMin, rows[i].vbat); vMax = Math.max(vMax, rows[i].vbat); }
+        if (Number.isFinite(rows[i].temp)) { tMin = Math.min(tMin, rows[i].temp); tMax = Math.max(tMax, rows[i].temp); }
+        if (Number.isFinite(rows[i].rh)) { rhMin = Math.min(rhMin, rows[i].rh); rhMax = Math.max(rhMax, rows[i].rh); }
+      }
+
+      $("v-window").textContent = `${rows.length} min`;
+      $("s-window").textContent = `${fmtHm(first.tMs)} – ${fmtHm(last.tMs)}` + (gaps ? ` · ${gaps} gap(s)` : " · continuous");
+
+      const kAlert = $("kpi-alert");
+      kAlert.className = "kpi " + (alerts > 0 ? "alert" : "ok");
+      $("v-alert").textContent = `${alerts} min`;
+      $("s-alert").textContent = alerts > 0 ? "On-device ESP32 hf_alert" : "0 on-device alerts";
+
+      const vLast = last.vbat;
+      const pct = Number.isFinite(vLast) ? Math.max(0, Math.min(100, Math.round(((vLast - 3000) * 100) / 1120))) : NaN;
+      $("v-bat").textContent = Number.isFinite(vLast) ? `${Math.round(vLast)} mV (${pct}%)` : "N/A";
+      $("s-bat").textContent = Number.isFinite(vMin) ? `${Math.round(first.vbat)} → ${Math.round(last.vbat)} mV (min ${Math.round(vMin)})` : "--";
+
+      $("v-env").textContent = Number.isFinite(tMin) ? `${tMin.toFixed(1)}–${tMax.toFixed(1)} °C` : "N/A";
+      $("s-env").textContent = Number.isFinite(rhMin) ? `RH ${rhMin.toFixed(0)}–${rhMax.toFixed(0)}%` : "No SHTC3 data";
+      $("status-bar").textContent = `แสดงข้อมูล ${file} (${rows.length} แถว · อัปเดตล่าสุดถึง ${last.ts})`;
+    }
+
+    function drawSpectrogram(canvas, tipEl, parsed, isDelta) {
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      const padL = 52, padR = 54, padT = isDelta ? 22 : 10, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const { rows, nBands, quiet } = parsed;
+
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      ctx.fillStyle = dark ? "#161b22" : "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+
+      const { t0, t1, isFullDay } = getTimeRange(rows);
+      const span = t1 - t0;
+
+      const gainRef = Number.isFinite(rows[0].gain) ? rows[0].gain : 33.0;
+      const calRef = Number.isFinite(rows[0].cal) ? rows[0].cal : 0.0;
+      const unitLbl = rows[0].unit || "dBFS";
+      const shift = (gainRef - 33.0) + calRef;
+      const vmin = isDelta ? -5.0 : (-88.0 + shift);
+      const vmax = isDelta ? 12.0 : (-65.0 + shift);
+      const cmap = isDelta ? CMAP_RDBU_R : CMAP_MAGMA;
+
+      if (!isDelta) {
+        $("meta-l90").textContent = `Contrast [${vmin.toFixed(0)}, ${vmax.toFixed(0)}] ${unitLbl} · Cyan frame = 2–5 kHz target`;
+      } else {
+        $("meta-delta").textContent = `Quiet baseline (full file): ${parsed.quietLabel} · Top strip = Red hf_alert · Range [-5, +12] dB`;
+      }
+
+      // Fill plot background with gray so power-off gaps appear cleanly
+      ctx.fillStyle = dark ? "#21262d" : "#e5e7eb";
+      ctx.fillRect(padL, padT, plotW, plotH);
+
+      const bandH = plotH / nBands;
+      const minColW = Math.max(1.5, (60000 / span) * plotW + 0.6);
+
+      for (let i = 0; i < rows.length; i++) {
+        const x = padL + ((rows[i].tMs - t0) / span) * plotW;
+        const nextDt = i + 1 < rows.length ? (rows[i + 1].tMs - rows[i].tMs) : 60000;
+        const w = nextDt > 5 * 60000 ? minColW : Math.max(minColW, (nextDt / span) * plotW + 0.5);
+
+        for (let b = 0; b < nBands; b++) {
+          const val = isDelta ? (rows[i].l90[b] - quiet[b]) : rows[i].l90[b];
+          const norm = Math.max(0, Math.min(1, (val - vmin) / (vmax - vmin)));
+          const ci = Math.round(norm * 255) * 3;
+          ctx.fillStyle = `rgb(${cmap[ci]},${cmap[ci + 1]},${cmap[ci + 2]})`;
+          const y = padT + (nBands - 1 - b) * bandH;
+          ctx.fillRect(x, y, w, bandH + 0.5);
+        }
+
+        if (isDelta && rows[i].alert) {
+          ctx.fillStyle = "#dc2626";
+          ctx.fillRect(x, 4, Math.max(w, 2.5), padT - 7);
+        }
+      }
+
+      // Cyan 2-5 kHz target frame (bands 15..19)
+      ctx.save();
+      ctx.strokeStyle = "#00e5ff";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([6, 4]);
+      const yTop25 = padT + (nBands - 20) * bandH;
+      const yBot25 = padT + (nBands - 15) * bandH;
+      ctx.beginPath();
+      ctx.moveTo(padL, yTop25); ctx.lineTo(padL + plotW, yTop25);
+      ctx.moveTo(padL, yBot25); ctx.lineTo(padL + plotW, yBot25);
+      ctx.stroke();
+      ctx.restore();
+
+      // Plot frame & Y labels
+      ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padL, padT, plotW, plotH);
+
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const yShow = new Set([0, 3, 6, 9, 12, 15, 18, 20, 22, 24, 25]);
+      for (let b = 0; b < nBands; b++) {
+        if (!yShow.has(b)) continue;
+        const y = padT + (nBands - 0.5 - b) * bandH;
+        ctx.fillText(BAND_LABELS[b], padL - 6, y);
+      }
+
+      // Hourly X ticks (00:00..24:00 in full-day mode, or hourly with <1h fallback in zoom mode)
+      drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, true);
+
+      // Colorbar
+      const cbX = padL + plotW + 10, cbW = 12;
+      for (let py = 0; py < plotH; py++) {
+        const ci = Math.round((1 - py / plotH) * 255) * 3;
+        ctx.fillStyle = `rgb(${cmap[ci]},${cmap[ci + 1]},${cmap[ci + 2]})`;
+        ctx.fillRect(cbX, padT + py, cbW, 1.5);
+      }
+      ctx.strokeRect(cbX, padT, cbW, plotH);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.fillText(`${vmax > 0 && isDelta ? "+" : ""}${vmax.toFixed(0)}`, cbX + cbW + 4, padT + 4);
+      ctx.fillText(`${vmin.toFixed(0)}`, cbX + cbW + 4, padT + plotH - 4);
+
+      // Hover tooltip
+      canvas.onmousemove = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = ((ev.clientX - rect.left) / rect.width) * W;
+        const cy = ((ev.clientY - rect.top) / rect.height) * H;
+        if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {
+          tipEl.style.display = "none";
+          return;
+        }
+        const targetMs = t0 + ((cx - padL) / plotW) * span;
+        const r = findNearestRow(rows, targetMs);
+        if (Math.abs(r.tMs - targetMs) > 5 * 60000) {
+          tipEl.textContent = `${fmtHm(targetMs)} · No Data / Power Off`;
+        } else {
+          const b = Math.max(0, Math.min(nBands - 1, nBands - 1 - Math.floor((cy - padT) / bandH)));
+          const v = isDelta ? (r.l90[b] - quiet[b]) : r.l90[b];
+          const unit = isDelta ? "dB vs quiet" : unitLbl;
+          tipEl.textContent = `${fmtHm(r.tMs)} · ${BAND_LABELS[b]} Hz · ${isDelta && v >= 0 ? "+" : ""}${v.toFixed(1)} ${unit}${r.alert ? " [ALERT]" : ""}`;
+        }
+        tipEl.style.display = "block";
+        const px = ev.clientX - rect.left + 12;
+        const py = ev.clientY - rect.top - 28;
+        tipEl.style.left = `${Math.min(px, rect.width - tipEl.offsetWidth - 8)}px`;
+        tipEl.style.top = `${Math.max(4, py)}px`;
+      };
+      canvas.onmouseleave = () => { tipEl.style.display = "none"; };
+    }
+
+    function drawEnvTrend(canvas, parsed) {
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      const padL = 52, padR = 54, padT = 14, padB = 26;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const { rows } = parsed;
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      ctx.fillStyle = dark ? "#161b22" : "#ffffff";
+      ctx.fillRect(0, 0, W, H);
+
+      const { t0, t1, isFullDay } = getTimeRange(rows);
+      const span = t1 - t0;
+
+      // Shade unrecorded leading/trailing regions + internal gaps > 5 min
+      ctx.fillStyle = dark ? "#21262d" : "#e5e7eb";
+      if (isFullDay && rows[0].tMs > t0 + 5 * 60000) {
+        const xFirst = padL + ((rows[0].tMs - t0) / span) * plotW;
+        ctx.fillRect(padL, padT, xFirst - padL, plotH);
+      }
+      const lastEndMs = rows[rows.length - 1].tMs + 60000;
+      if (isFullDay && lastEndMs < t1 - 5 * 60000) {
+        const xLast = padL + ((lastEndMs - t0) / span) * plotW;
+        ctx.fillRect(xLast, padT, (padL + plotW) - xLast, plotH);
+      }
+      for (let i = 1; i < rows.length; i++) {
+        if ((rows[i].tMs - rows[i - 1].tMs) > 5 * 60000) {
+          const x0 = padL + ((rows[i - 1].tMs - t0) / span) * plotW;
+          const x1 = padL + ((rows[i].tMs - t0) / span) * plotW;
+          ctx.fillRect(x0, padT, x1 - x0, plotH);
+        }
+      }
+
+      function plotLine(getter, yMin, yMax, color, width = 1.8) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < rows.length; i++) {
+          const v = getter(rows[i]);
+          if (!Number.isFinite(v) || (i > 0 && (rows[i].tMs - rows[i - 1].tMs) > 5 * 60000)) {
+            penDown = false;
+          }
+          if (!Number.isFinite(v)) continue;
+          const x = padL + ((rows[i].tMs - t0) / span) * plotW;
+          const y = padT + (1 - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin)))) * plotH;
+          if (!penDown) { ctx.moveTo(x, y); penDown = true; } else { ctx.lineTo(x, y); }
+        }
+        ctx.stroke();
+      }
+
+      plotLine((r) => r.rh, 0, 100, "#14b8a6", 1.7);
+      plotLine((r) => r.vbat, 3200, 4250, "#3b82f6", 1.7);
+      plotLine((r) => r.temp, 18, 42, "#f97316", 1.9);
+
+      ctx.strokeStyle = dark ? "#30363d" : "#94a3b8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(padL, padT, plotW, plotH);
+
+      ctx.fillStyle = dark ? "#c9d1d9" : "#334155";
+      ctx.font = "11px system-ui, sans-serif";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText("42°C", padL - 6, padT + 4);
+      ctx.fillText("30°C", padL - 6, padT + plotH * 0.5);
+      ctx.fillText("18°C", padL - 6, padT + plotH - 4);
+
+      ctx.textAlign = "left";
+      ctx.fillText("100%", padL + plotW + 6, padT + 4);
+      ctx.fillText("50%", padL + plotW + 6, padT + plotH * 0.5);
+      ctx.fillText("0%", padL + plotW + 6, padT + plotH - 4);
+
+      drawTimeTicks(ctx, padL, padT, plotW, plotH, t0, t1, isFullDay, false);
+
+      const tipEnv = $("tip-env");
+      canvas.onmousemove = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = ((ev.clientX - rect.left) / rect.width) * W;
+        const cy = ((ev.clientY - rect.top) / rect.height) * H;
+        if (cx < padL || cx > padL + plotW || cy < padT || cy > padT + plotH) {
+          tipEnv.style.display = "none";
+          return;
+        }
+        const targetMs = t0 + ((cx - padL) / plotW) * span;
+        const r = findNearestRow(rows, targetMs);
+        if (Math.abs(r.tMs - targetMs) > 5 * 60000) {
+          tipEnv.textContent = `${fmtHm(targetMs)} · No Data / Power Off`;
+        } else {
+          const tStr = Number.isFinite(r.temp) ? `${r.temp.toFixed(1)}°C` : "N/A";
+          const rhStr = Number.isFinite(r.rh) ? `${r.rh.toFixed(0)}%` : "N/A";
+          const vbStr = Number.isFinite(r.vbat) ? `${Math.round(r.vbat)} mV` : "N/A";
+          tipEnv.textContent = `${fmtHm(r.tMs)} · Temp ${tStr} · RH ${rhStr} · VBAT ${vbStr}`;
+        }
+        tipEnv.style.display = "block";
+        const px = ev.clientX - rect.left + 12;
+        const py = ev.clientY - rect.top - 28;
+        tipEnv.style.left = `${Math.min(px, rect.width - tipEnv.offsetWidth - 8)}px`;
+        tipEnv.style.top = `${Math.max(4, py)}px`;
+      };
+      canvas.onmouseleave = () => { tipEnv.style.display = "none"; };
+    }
+
+    function renderAllCharts() {
+      if (!currentData) return;
+      drawSpectrogram($("cv-l90"), $("tip-l90"), currentData, false);
+      drawSpectrogram($("cv-delta"), $("tip-delta"), currentData, true);
+      drawEnvTrend($("cv-env"), currentData);
+    }
+
+    async function loadSelectedFile() {
+      const dev = $("device-select").value;
+      const file = $("file-select").value;
+      if (!dev || !file) return;
+      $("status-bar").textContent = `กำลังโหลด ${dev}/${file}...`;
+      const url = `api/logs.php?action=download&device=${encodeURIComponent(dev)}&file=${encodeURIComponent(file)}`;
+      const res = await fetch(url, { headers: apiHeaders(), cache: "no-store" });
+      if (!res.ok) {
+        $("status-bar").textContent = `ไม่สามารถโหลด ${file} ได้ (HTTP ${res.status})`;
+        return;
+      }
+      const csvText = await res.text();
+      const parsed = parseCsv(csvText);
+      if (!parsed) {
+        $("status-bar").textContent = `${file} ยังไม่มีแถวข้อมูลที่สมบูรณ์`;
+        return;
+      }
+      currentData = parsed;
+      updateKpis(parsed, file);
+      renderAllCharts();
+    }
+
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      token = $("token-input").value.trim();
+      if (!token) return;
+      $("auth-error").textContent = "";
+      const ok = await fetchFileList();
+      if (ok && $("remember-token").checked) {
+        localStorage.setItem(STORAGE_KEY, token);
+      }
+    });
+
+    $("device-select").addEventListener("change", () => {
+      renderFileSelectorsAndTable();
+      loadSelectedFile();
+    });
+    $("file-select").addEventListener("change", loadSelectedFile);
+    $("btn-axis-mode").addEventListener("click", () => {
+      fullDayAxis = !fullDayAxis;
+      $("btn-axis-mode").textContent = fullDayAxis ? "Axis: 00:00–24:00" : "Axis: Zoom Data";
+      renderAllCharts();
+    });
+    $("btn-refresh").addEventListener("click", fetchFileList);
+    $("btn-download").addEventListener("click", () => {
+      const dev = $("device-select").value, file = $("file-select").value;
+      if (dev && file) downloadCsv(dev, file);
+    });
+    $("btn-logout").addEventListener("click", () => {
+      localStorage.removeItem(STORAGE_KEY);
+      token = "";
+      currentData = null;
+      $("token-input").value = "";
+      showAuth();
+    });
+
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAllCharts);
+
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      token = saved;
+      fetchFileList();
+    } else {
+      showAuth();
+    }
+  })();
+  </script>
+</body>
+</html>

@@ -92,24 +92,33 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
 ├── requirements.txt                 # Python dependencies for offline analyzer
 ├── reference/                       # Official Waveshare ESP32-S3-RLCD-4.2 demos & schematic (read-only)
 ├── tools/
-│   ├── acoustic_classifier.py       # Phase 5 (v0.5.2): ML-ready Dual-Path Twin-Peak Classification Core & Placement QA (SSoT)
-│   ├── analyze_noise_log.py         # Phase 4/5: Dual-Output executive/spectrogram PNG & evidence report generator
-│   └── ground_truth.json            # Multi-day labeled field ground truth for regression & future ML training
+│   ├── acoustic_classifier.py       # Phase 5: ML-ready Dual-Path Core, A/C Gate, 3-Class Water & Placement QA
+│   ├── analyze_noise_log.py         # Phase 4/5: Dual-Output executive/spectrogram PNG (gap-aware) & report generator
+│   ├── ground_truth.json            # 8-day labeled field ground truth (Schema v2.0) for regression & future ML
+│   └── sync_logs.py                 # Phase 6: Zero-dependency PC incremental pull, --analyze hook & --push backfill
+├── web/                             # Phase 6: Self-hosted PHP 8 Batch Sync API & HTML5 Canvas Web Dashboard
+│   ├── .htaccess                    # Protects config.php & dotfiles; passes Authorization header to PHP
+│   ├── config.example.php           # Copy to web/config.php (gitignored) with 64-hex API token
+│   ├── index.html                   # Interactive 26-band L90/Delta spectrogram + SHTC3/VBAT dashboard
+│   ├── api/_common.php              # Auth, strict filename/device sanitization & JSON helpers
+│   ├── api/upload.php               # Offset-verified incremental chunked CSV receiver (409 self-heal, 400 guards)
+│   ├── api/logs.php                 # Authenticated device/file listing & byte-exact CSV download endpoint
+│   └── data/.htaccess               # Blocks direct HTTP access to stored CSV logs
 └── NoiseEventLogger/
-    ├── NoiseEventLogger.ino         # Setup, FreeRTOS task orchestration, main loop watchdog
-    ├── config.h                     # Sampling rate (48 kHz), 26 bands, FFT/hop, HF detector thresholds
-    ├── secrets.example.h            # Template for Wi-Fi SSID/password and HTTP endpoint URL
+    ├── NoiseEventLogger.ino         # Setup, FreeRTOS task orchestration, KEY tap/hold, main loop watchdog
+    ├── config.h                     # Sampling rate (48 kHz), 26 bands, FFT/hop, HF detector & Batch Sync settings
+    ├── secrets.example.h            # Template for Wi-Fi, HTTP ingest & Batch Sync credentials
     ├── secrets.h                    # Actual credentials (MUST be in .gitignore)
     ├── board_pins.h                 # Verified GPIO definitions extracted from ./reference/
-    ├── calibration.h / .cpp         # Phase 4/5: NVS SPL & Temp offsets + non-blocking Serial CAL CLI
+    ├── calibration.h / .cpp         # Phase 4/6: NVS SPL & Temp offsets + non-blocking Serial CAL / SYNC CLI
     ├── audio_capture.h / .cpp       # Phase 1/4: I2C init, ES7210 fixed-gain driver, 48 kHz I2S TDM RX
     ├── dsp_octave.h / .cpp          # Phase 2/4: esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
     ├── env_sensor.h / .cpp          # Phase 5: SHTC3 (0x70) non-blocking T/RH FSM + Magnus RH compensation
     ├── speaker_tone.h / .cpp        # Phase 5: Transient ES8311 startup/shutdown status chimes
     ├── rtc_time.h / .cpp            # Phase 3: PCF85063 driver + NTP synchronization + ISO-8601 helper
-    ├── display_ui.h / .cpp          # Phase 3/5: ST7305 26-band RLCD UI + HF alert + T/RH header
-    ├── storage_log.h / .cpp         # Phase 3/5: SD_MMC 1-bit 75-col CSV logger (_p5.csv schema guard)
-    └── network_sync.h / .cpp        # Phase 3/4: Non-blocking Wi-Fi manager + 1536 B HTTP POST queue
+    ├── display_ui.h / .cpp          # Phase 3/6: ST7305 26-band RLCD UI + HF alert + T/RH + H:SYNC header
+    ├── storage_log.h / .cpp         # Phase 3/6: SD_MMC 1-bit 75-col CSV logger, s_sd_mutex & line-aligned chunk reader
+    └── network_sync.h / .cpp        # Phase 3/6: Non-blocking Wi-Fi (W:SLP), HTTP POST queue & Batch CSV Sync task
 ```
 
 ---
@@ -354,7 +363,18 @@ One compact JSON object per minute (no pretty-printing over network):
   2. **PCB Self-Heating Trim & Magnus Compensation (`CAL TEMP`):** Corrects enclosure/PCB heat via NVS key `"t_ofs"` (`DEFAULT_TEMP_OFFSET_C = -4.0f`, matching Waveshare `SHTC3_PETP_VOL = 4`) and applies Magnus vapor-pressure conservation so compensated `%RH` tracks true room humidity (`~51–53%` vs `40–41%` raw uncompensated).
   3. **`ES8311` Status Chimes (`speaker_tone.cpp`) & `ST7305` Warm-Reset Fix (`display_ui.cpp`):** Plays transient ascending/descending chimes on boot and low-battery sleep while `ES7210` is idle (then cleanly suspends `ES8311` and sets `PA_CTRL = LOW`), and uses Waveshare's `10 MHz` SPI clock + `SWRESET (0x01)` for reliable warm-reset display wakeups.
   4. **75-Column Schema (`_p5.csv`) & RLCD Header:** Inserts `cal_db` after `unit` and appends `temp_c,rh_pct` after `rssi`, automatically rotating to `/logs/YYYY-MM-DD_p5.csv` if an earlier Phase 3/4 CSV exists for the date; adds `"temp_c"`/`"rh_pct"` to JSON `"sys"` and compact `B:XX% H:... XX.XC XX%` (with `!` warning above `85% RH`) to the RLCD top bar.
-  5. **Dual-Output Evidence Analyzer, Modular Classification Core & Ground-Truth Manifest (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`, `tools/ground_truth.json`, `v0.5.2`):** Separates the ML-ready Dual-Path Twin-Peak Classification Core (`AcousticClassifier` / `RuleBasedTwinPeakClassifier`), target-band-weighted outdoor `Auto Quiet Baseline` (excluding residual `4k - 2.5k > 1.5 dB` burner windows), and broadband Placement QA (`high_local_hf_masking`: non-target `ex_6k3 >= 4.0 dB` AND `min(ex_10k, ex_12k5) > 4.0 dB`, or `ex_6k3 > 8.0 dB` AND `min(ex_10k, ex_12k5) > 2.5 dB`, for `>= 10 min`) from Dual-Output rendering (`<date>_executive_summary.png` + `<date>_evidence_spectrogram.png` with `SHTC3` Temp/Dew/RH bottom panel), auto-trims indoor charging prefixes by default (`--include-indoor`/`--full-day` opt-out), writes `detect_mode` to `<date>_hf_episodes.csv`, and tracks labeled multi-day field regression/ML data in `tools/ground_truth.json`.
+  5. **Dual-Output Evidence Analyzer, Modular Classification Core & Ground-Truth Manifest (`tools/acoustic_classifier.py`, `tools/analyze_noise_log.py`, `tools/ground_truth.json`, `v0.5.2` + Dec 2026 Hard Negatives):** Separates the ML-ready Dual-Path Twin-Peak Classification Core (`AcousticClassifier` / `RuleBasedTwinPeakClassifier`), offline Hallway Inverter A/C rejection, 3-class water taxonomy (`brief_rain`, `hose_carport_wash`, `overflow_basin`), target-band-weighted outdoor `Auto Quiet Baseline` (excluding residual burner, insect, and gap windows), and broadband Placement QA (`high_local_hf_masking`: non-target `ex_6k3 >= 4.0 dB` AND `min(ex_10k, ex_12k5) > 4.0 dB`, or `ex_6k3 > 8.0 dB` AND `min(ex_10k, ex_12k5) > 2.5 dB`, for `>= 10 min`) from gap-aware Dual-Output rendering (`<date>_executive_summary.png` 7-lane Swimlane + `<date>_evidence_spectrogram.png` with `No Data / Power Off` gap masking for `dt > 5 min` and `SHTC3` Temp/Dew/RH bottom panel), auto-trims indoor charging prefixes by default (`--include-indoor`/`--full-day` opt-out), writes `detect_mode` to `<date>_hf_episodes.csv`, and tracks 8 days of labeled field ground truth in `tools/ground_truth.json` (Schema v2.0).
+
+### Phase 6: Incremental HTTPS Batch CSV Cloud Sync & Self-Hosted Web Dashboard
+- **Files added/updated:** `config.h`, `secrets.example.h`, `storage_log.h/.cpp`, `network_sync.h/.cpp`, `display_ui.cpp`, `calibration.cpp`, `NoiseEventLogger.ino`, `web/*`, `tools/sync_logs.py`.
+- **Architecture & Protocol:**
+  1. **Zero-Impact Core 1 Isolation & SD Concurrency (`storage_log.cpp`):** All `SD_MMC` operations (1-minute appends, file listing, and chunk reads) are guarded by `s_sd_mutex` (`portMAX_DELAY` / bounded waits) on Core 0 so Core 1 `AudioDspTask` never blocks. `StorageLog_ListCsvFiles()` skips hidden/OS dotfiles (`isalnum(base[0])`), and `StorageLog_ReadChunkLineAligned()` trims every chunk cleanly at the last `\n` within `BATCH_SYNC_CHUNK_BYTES` (`12,288 B` PSRAM buffer).
+  2. **Battery-Aware Wake Scheduler (`network_sync.cpp`):** Runs inside a dedicated low-priority Core 0 `BatchSyncTask` (`16 KB` stack for mbedTLS + HTTPClient + SD safety, spawned only when `BATCH_SYNC_URL` is configured). Preserves `W:SLP` (`WiFi.mode(WIFI_OFF)`) between syncs and wakes every `15 min` when USB/charging (`vbat_mv >= 4120 mV`) or every `2 h` on battery (`BATCH_SYNC_INTERVAL_CHARGE_MS` / `BATCH_SYNC_INTERVAL_BAT_MS`), plus after boot NTP sync, on-demand `KEY` 1.5s hold, or Serial `SYNC`. Retries once (`5 s`) on transient network errors while stopping immediately on permanent `401/403` to protect battery.
+  3. **Idempotent Offset-Verified HTTPS Upload (`web/api/upload.php`):**
+     - `GET /api/upload.php?action=status&device=<id>&file=<csv>` returns `{"ok":true,"server_bytes":N}`.
+     - `POST /api/upload.php` sends headers `Authorization: Bearer <token>` (and `X-Sync-Token`), `X-Device-Id`, `X-Log-File`, and `X-Byte-Offset` with raw `text/csv` chunk payload.
+     - Server validates strict alphanumeric filename regex (rejecting dotfiles), verifies exact `CONTENT_LENGTH` and trailing `\n` (`400 incomplete_body` / `incomplete_csv_line`), acquires exclusive `flock()`, returns `409 {"error":"offset_mismatch","server_bytes":N}` on offset drift for automatic self-healing, and appends atomically.
+  4. **Web Viewer (`web/index.html`) & PC Sync (`tools/sync_logs.py`):** Browser dashboard loads authenticated CSVs via `web/api/logs.php` and renders interactive 26-band `L90`/`Delta L90` spectrograms (`dBFS`/`dBSPL` aware) and `Temp/RH/VBAT` charts; `tools/sync_logs.py` performs incremental pulls into `logs/` (with multi-device subfolder safety), optional `--analyze` report generation, and `--push` backfill.
 
 ---
 

@@ -84,6 +84,23 @@ MASKING_6K3_EX_DB = 8.0             # Non-alert ex_6k3 > 8.0 dB -> local HF mask
 MASKING_MIN_CONSEC_MINS = 10        # Continuous masking run threshold for QA warning
 TARGET_BAND_INDICES = (15, 17, 18, 19)  # 2k, 3.15k, 4k, 5k
 
+# Hallway Inverter A/C vs True Burner discrimination constants (offline Python rules,
+# validated on 2026-12-03 True Burner vs 2026-12-04..06 Hard Negatives before firmware port)
+AC_PWM_2K_DIP_DB = 1.75             # (l90_2k - l90_2k5) >= +1.8 dB (-0.05 float tol) -> Inverter PWM 2k harmonic
+AC_NARROW_4K_ROLL_DB = 1.95         # (l90_4k - l90_5k) >= +2.0 dB (-0.05 float tol) -> narrow 4k steep roll-off
+AC_NARROW_5K_SHOULDER_MAX_DB = 1.0  # (l90_5k - l90_2k5) <= +1.0 dB -> low 5k shoulder (vs True Burner ~+1.95 dB)
+AC_HEAVY_LOAD_63HZ_DBFS = -66.0     # Sustained l90_63 > -66.0 dBFS concurrent with 4k emergence -> outdoor AC load
+AC_HEAVY_LOAD_MIN_MINS = 5          # Consecutive minutes required for sustained 63 Hz AC load
+BURNER_MAX_CREST_4K_DB = 7.5        # Reject high-crest (LEQ - L90) non-stationary 4k bursts (wind/birds/speech)
+BURNER_MAX_CREST_2K_DB = 8.5        # Reject high-crest non-stationary 2k bursts
+
+# 3-Class Water Source Taxonomy constants (brief_rain / hose_carport_wash / overflow_basin)
+RAIN_MIN_RH_PCT = 68.0
+HOSE_MIN_12K5_DBFS = -65.5
+HOSE_MIN_16K_DBFS = -58.5
+HOSE_MIN_STD16_DB = 1.8
+OVERFLOW_MAX_STD16_DB = 1.5
+
 EPISODE_COLUMNS = [
     "episode_id",
     "start_ts",
@@ -243,10 +260,161 @@ class AcousticClassifier(ABC):
         """Return per-minute classification DataFrame with hf_alert, detect_mode, and spectral metrics."""
 
 
-class RuleBasedTwinPeakClassifier(AcousticClassifier):
-    """Empirical Dual-Path Twin-Peak Gas Burner Detector (SSoT v0.5.2, matches config.h)."""
+def _sustained_run_mask(cond: np.ndarray, min_len: int) -> np.ndarray:
+    """Return boolean mask marking all minutes belonging to contiguous True runs >= min_len."""
+    out = np.zeros(len(cond), dtype=bool)
+    run_start: Optional[int] = None
+    for idx, val in enumerate(cond):
+        if val and run_start is None:
+            run_start = idx
+        elif not val and run_start is not None:
+            if idx - run_start >= min_len:
+                out[run_start:idx] = True
+            run_start = None
+    if run_start is not None and (len(cond) - run_start) >= min_len:
+        out[run_start:] = True
+    return out
 
-    name: str = "dual_path_twin_peak_v0.5.2"
+
+def classify_hallway_inverter_ac(
+    l90_mat: np.ndarray,
+    leq_mat: np.ndarray,
+    ex_mat: np.ndarray,
+) -> Dict[str, np.ndarray]:
+    """Identify Hallway Inverter A/C and non-stationary transient confounders vs True Burner.
+
+    Rules calibrated from 2026-12-03 (True Burner 12:10-13:55) vs 2026-12-04..06 (Hard Negatives):
+      1. 2 kHz PWM harmonic: (l90_2k - l90_2k5) >= +1.8 dB (AC: +1.9..+4.3 dB vs Burner ~+0.8 dB).
+      2. Narrow 4 kHz steep drop-off with low 5 kHz shoulder:
+         (l90_4k - l90_5k) >= +2.0 dB AND (l90_5k - l90_2k5) <= +1.0 dB
+         (Burner is broader: 4k-5k ~+1.1 dB, 5k-2.5k ~+1.95 dB).
+      3. Heavy outdoor condenser 63 Hz load: l90_63 > -66.0 dBFS sustained >= 5 min with 4 kHz emergence.
+      4. High-crest non-stationary wind/bird/speech bursts: crest_4k > 7.5 dB or crest_2k > 8.5 dB.
+    """
+    dip_2k_2k5 = l90_mat[:, 15] - l90_mat[:, 16]
+    roll_4k_5k = l90_mat[:, 18] - l90_mat[:, 19]
+    shoulder_5k_2k5 = l90_mat[:, 19] - l90_mat[:, 16]
+    crest_4k = leq_mat[:, 18] - l90_mat[:, 18]
+    crest_2k = leq_mat[:, 15] - l90_mat[:, 15]
+
+    ac_pwm_2k = dip_2k_2k5 >= AC_PWM_2K_DIP_DB
+    ac_narrow_4k = (roll_4k_5k >= AC_NARROW_4K_ROLL_DB) & (shoulder_5k_2k5 <= AC_NARROW_5K_SHOULDER_MAX_DB)
+    ac_63_load = _sustained_run_mask(l90_mat[:, 0] > AC_HEAVY_LOAD_63HZ_DBFS, AC_HEAVY_LOAD_MIN_MINS) & (
+        ex_mat[:, 18] >= 4.0
+    )
+    non_stationary = (crest_4k > BURNER_MAX_CREST_4K_DB) | (crest_2k > BURNER_MAX_CREST_2K_DB)
+
+    is_hallway_ac = (ac_pwm_2k | ac_narrow_4k | ac_63_load) & (ex_mat[:, 18] >= 4.0)
+    ac_reject = ac_pwm_2k | ac_narrow_4k | ac_63_load | non_stationary
+    hard_ac_reject = ac_pwm_2k | ac_63_load | non_stationary
+
+    reasons: List[str] = []
+    for i in range(len(l90_mat)):
+        parts: List[str] = []
+        if ac_pwm_2k[i]:
+            parts.append("ac_pwm_2k")
+        if ac_narrow_4k[i]:
+            parts.append("ac_narrow_4k")
+        if ac_63_load[i]:
+            parts.append("ac_63hz_load")
+        if non_stationary[i]:
+            parts.append("non_stationary_crest")
+        reasons.append("+".join(parts) if parts else "none")
+
+    return {
+        "ac_pwm_2k": ac_pwm_2k,
+        "ac_narrow_4k": ac_narrow_4k,
+        "ac_63_load": ac_63_load,
+        "non_stationary": non_stationary,
+        "is_hallway_ac": is_hallway_ac,
+        "ac_reject": ac_reject,
+        "hard_ac_reject": hard_ac_reject,
+        "ac_reject_reason": np.array(reasons, dtype=object),
+    }
+
+
+def classify_water_sources(
+    df: pd.DataFrame,
+    l90_mat: np.ndarray,
+    ex_mat: np.ndarray,
+) -> Dict[str, np.ndarray]:
+    """Separate water/weather sources into 3 physical classes (26-band logs):
+      - brief_rain: flat broadband lift 800 Hz - 16 kHz, quiet 63 Hz, RH >= 68%
+      - hose_carport_wash: low bands quiet, steep HF peaking 12.5-16 kHz > -58.5 dBFS, high variance
+      - overflow_basin: low bands quiet, steady rectangular 12.5-16 kHz water shelf (low variance)
+    """
+    n_rows, n_bands = l90_mat.shape
+    zeros = np.zeros(n_rows, dtype=bool)
+    if n_bands < 26 or n_rows == 0:
+        return {"brief_rain": zeros, "hose_carport_wash": zeros, "overflow_basin": zeros}
+
+    has_env, _, rh_v, _ = extract_valid_env(df)
+    if has_env:
+        rh_ok = np.isfinite(rh_v) & (rh_v >= RAIN_MIN_RH_PCT)
+    else:
+        rh_ok = np.zeros(n_rows, dtype=bool)
+
+    s16 = pd.Series(l90_mat[:, 24])
+    std16_center = s16.rolling(9, min_periods=3, center=True).std().fillna(0.0).to_numpy(dtype=float)
+    std16_left = s16.rolling(5, min_periods=3).std().fillna(np.inf).to_numpy(dtype=float)
+    std16_right = s16.iloc[::-1].rolling(5, min_periods=3).std().iloc[::-1].fillna(np.inf).to_numpy(dtype=float)
+    # Edge-preserving local plateau std: stays low right up to rectangular step-on / step-off transitions
+    std16_plateau = np.minimum(std16_left, std16_right)
+    std16_plateau = np.where(np.isfinite(std16_plateau), std16_plateau, std16_center)
+
+    # 1. Brief rain: flat broadband lift across 800 Hz - 16 kHz, low 63 Hz, RH >= 68%
+    brief_rain = (
+        (ex_mat[:, 11] >= 7.0)
+        & (ex_mat[:, 12] >= 7.0)
+        & (ex_mat[:, 18] >= 7.0)
+        & (ex_mat[:, 20] >= 7.0)
+        & (ex_mat[:, 22] >= 6.0)
+        & (ex_mat[:, 23] >= 6.0)
+        & (ex_mat[:, 24] >= 7.0)
+        & (l90_mat[:, 0] < -65.0)
+        & (l90_mat[:, 12] < -69.5)
+        & (np.abs(l90_mat[:, 23] - l90_mat[:, 12]) <= 5.0)
+        & ((l90_mat[:, 24] - l90_mat[:, 12]) <= 9.0)
+        & rh_ok
+    )
+
+    # 2. Hose carport wash: low bands quiet, steep upward HF slope peaking 12.5-16 kHz with high variance
+    hose_carport_wash = (
+        (~brief_rain)
+        & (l90_mat[:, 0] < -66.0)
+        & (l90_mat[:, 12] < -73.0)
+        & (ex_mat[:, 20] >= 8.0)
+        & (ex_mat[:, 22] >= 8.0)
+        & (l90_mat[:, 23] > HOSE_MIN_12K5_DBFS)
+        & (l90_mat[:, 24] > HOSE_MIN_16K_DBFS)
+        & ((l90_mat[:, 24] - l90_mat[:, 12]) >= 16.0)
+        & (std16_center > HOSE_MIN_STD16_DB)
+    )
+
+    # 3. Overflow basin: steady rectangular water shelf at 6.3-16 kHz with low plateau variance
+    overflow_basin = (
+        (~brief_rain)
+        & (~hose_carport_wash)
+        & (l90_mat[:, 0] < -65.0)
+        & (l90_mat[:, 12] < -74.0)
+        & (ex_mat[:, 20] >= 4.0)
+        & (np.minimum(ex_mat[:, 22], ex_mat[:, 23]) >= 3.0)
+        & (ex_mat[:, 24] >= 8.0)
+        & (l90_mat[:, 24] <= HOSE_MIN_16K_DBFS)
+        & (std16_plateau <= OVERFLOW_MAX_STD16_DB)
+    )
+
+    return {
+        "brief_rain": brief_rain,
+        "hose_carport_wash": hose_carport_wash,
+        "overflow_basin": overflow_basin,
+    }
+
+
+class RuleBasedTwinPeakClassifier(AcousticClassifier):
+    """Empirical Dual-Path Gas Burner Detector + Hallway Inverter A/C Discriminator (Python v0.5.3-rc)."""
+
+    name: str = "dual_path_twin_peak_ac_guard"
 
     def predict_minutes(
         self,
@@ -271,7 +439,12 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         dip_2k_2k5 = l90_mat[:, 15] - l90_mat[:, 16]
         roll_4k_5k = l90_mat[:, 18] - l90_mat[:, 19]
 
-        # Path A: Clean Gas Burner (burner_clean)
+        # Hallway Inverter A/C & non-stationary transient rejection layer
+        ac_info = classify_hallway_inverter_ac(l90_mat, leq_mat, ex)
+        ac_reject = ac_info["ac_reject"]
+        hard_ac_reject = ac_info["hard_ac_reject"]
+
+        # Path A: Clean Gas Burner (burner_clean), gated by ~ac_reject
         raw_clean = (
             (core_peak_ex >= BURNER_MIN_EMERG_DB)
             & (ex[:, 18] >= BURNER_MIN_4K_EMERG_DB)
@@ -281,9 +454,10 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
             & (hump_vs_hf >= BURNER_MIN_HUMP_HF_DB)
             & (hump_vs_6k3 >= BURNER_MIN_HUMP_6K3_DB)
             & (hf_ref_ex <= BURNER_MAX_HF_SPRAY_EX_DB)
+            & (~ac_reject)
         )
 
-        # Path B: Water-Masked Gas Burner (burner_water_masked)
+        # Path B: Water-Masked Gas Burner (burner_water_masked), gated by ~ac_reject
         raw_wm = (
             (ex[:, 18] >= BURNER_WM_MIN_4K_EMERG_DB)
             & (ex[:, 15] >= BURNER_WM_MIN_2K_EMERG_DB)
@@ -292,6 +466,7 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
             & (roll_4k_5k >= BURNER_WM_MIN_ROLL_4K_5K_DB)
             & (hump_vs_hf >= BURNER_WM_MIN_HUMP_HF_DB)
             & (hf_ref_ex <= BURNER_WM_MAX_HF_REF_EX_DB)
+            & (~ac_reject)
         )
 
         raw_hits = raw_clean | raw_wm
@@ -328,6 +503,7 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
                 alert_active
                 and grace_used < BURNER_GRACE_DIP_MINS
                 and core_peak_ex[i] >= BURNER_MIN_EMERG_DB
+                and not hard_ac_reject[i]
             ):
                 grace_used += 1
             else:
@@ -352,6 +528,8 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
                 "raw_burner_clean": raw_clean,
                 "raw_burner_wm": raw_wm,
                 "raw_burner_hit": raw_hits,
+                "hallway_inverter_ac": ac_info["is_hallway_ac"] & (~alerts),
+                "ac_reject_reason": ac_info["ac_reject_reason"],
                 "hf_band": peak_bands,
                 "hf_prom_db": prom_vals,
                 "hf_emerg_db": emerg_vals,
@@ -549,7 +727,7 @@ def detect_outdoor_session(
             rh_a = rh_v[i + 1 : min(n, i + 1 + win)]
             if np.isfinite(rh_b).any() and np.isfinite(rh_a).any():
                 d_rh = float(np.nanmedian(rh_a) - np.nanmedian(rh_b))
-        acoustic_hit = (jump_100[i] >= 6.5) and (jump_bb[i] >= 4.5)
+        acoustic_hit = (jump_100[i] >= 6.5) and (jump_bb[i] >= 4.5) and (float(s_l100.iloc[i]) <= -72.0)
         env_hit = (d_rh >= 15.0) and (jump_bb[i] >= 3.5)
         if acoustic_hit or env_hit:
             score = jump_100[i] + jump_bb[i] + (0.3 * max(0.0, d_rh))
@@ -571,6 +749,10 @@ def detect_outdoor_session(
 
     d_100_final = float(np.median(l100[refined : min(n, refined + 30)]) - np.median(l100[max(0, refined - 30) : refined]))
     d_bb_final = float(np.median(bb[refined : min(n, refined + 30)]) - np.median(bb[max(0, refined - 30) : refined]))
+    d_bb_sustained = float(np.median(bb[refined : min(n, refined + 60)]) - np.median(bb[max(0, refined - 30) : refined]))
+    # Guard against temporary outdoor spikes (e.g. grass trimmer on all-outdoor logs) that revert within 60 min
+    if d_bb_sustained < 3.0:
+        return default_info
     chg_note = _charge_to_discharge_note(int(refined))
     parts = [f"+{d_bb_final:.1f}dB bb", f"+{d_100_final:.1f}dB 100Hz"]
     if chg_note:
@@ -617,17 +799,43 @@ def select_quiet_baseline(
         suffix_lbl = "auto"
 
     # Score 30-min outdoor windows prioritizing quiet target bands (2-5 kHz + 4 kHz) alongside
-    # upper HF & LA90, while rejecting windows with residual burner shape (4k - 2.5k > 1.5 dB).
+    # upper HF & LA90, while excluding windows with residual burner shape (4k - 2.5k > 1.5 dB),
+    # narrowband 6.3 kHz insects, 16-20 kHz ultrasonic chorus, or power-off gaps.
     target_2_5k = np.mean(sub_l90[:, 15:20], axis=1)
     upper_hf = np.mean(sub_l90[:, 20:24], axis=1)
     score_1m = (0.50 * target_2_5k) + (0.25 * sub_l90[:, 18]) + (0.15 * upper_hf) + (0.10 * sub_la90)
     dip_4k_2k5 = sub_l90[:, 18] - sub_l90[:, 16]
+    prom_6k3 = sub_l90[:, 20] - 0.5 * (sub_l90[:, 19] + sub_l90[:, 21])
+    if sub_l90.shape[1] >= 26:
+        hf_ref_l90 = 0.5 * (sub_l90[:, 22] + sub_l90[:, 23])
+        ultra_prom = np.maximum(sub_l90[:, 24], sub_l90[:, 25]) - hf_ref_l90
+    else:
+        ultra_prom = np.zeros(len(score_1m), dtype=float)
 
     win = min(30, len(score_1m))
     roll_score = pd.Series(score_1m).rolling(win, min_periods=win).mean()
     roll_dip = pd.Series(dip_4k_2k5).rolling(win, min_periods=win).median()
+    roll_6k3 = pd.Series(prom_6k3).rolling(win, min_periods=win).median()
+    roll_ultra = pd.Series(ultra_prom).rolling(win, min_periods=win).median()
+    # Reject 30-row windows that span a large power-off gap (> 45 min elapsed for 30 rows)
+    ts_sec = sub_ts.astype("int64") / 1e9
+    win_span_min = (ts_sec - ts_sec.shift(win - 1)) / 60.0
+    no_gap = win_span_min.isna() | (win_span_min <= (win + 15.0))
+
+    valid_strict = (
+        roll_score.notna()
+        & no_gap
+        & (roll_dip <= 1.5)
+        & (roll_6k3 <= 2.0)
+        & (roll_ultra <= 10.0)
+    )
+    valid_mid = roll_score.notna() & no_gap & (roll_dip <= 1.5) & (roll_6k3 <= 2.5)
     valid_win = roll_score.notna() & (roll_dip <= 1.5)
-    if valid_win.any():
+    if valid_strict.any():
+        end_idx = int(roll_score.where(valid_strict).idxmin())
+    elif valid_mid.any():
+        end_idx = int(roll_score.where(valid_mid).idxmin())
+    elif valid_win.any():
         end_idx = int(roll_score.where(valid_win).idxmin())
     elif roll_score.notna().any():
         end_idx = int(roll_score.idxmin())
@@ -748,17 +956,43 @@ def find_rejected_clusters(
     else:
         ultra_mask = np.zeros(len(df), dtype=bool)
 
-    # 3. Broadband water spray / solar fountain / overflow basin (strictly excludes hf_alert/Path B
-    # and requires both 10 kHz & 12.5 kHz >= 3.0 dB so narrowband 10 kHz insects are not mislabeled)
+    # 3. 3-Class Water / Weather Source Taxonomy (brief_rain / hose_carport_wash / overflow_basin)
+    #    plus generic fallback for remaining broadband water minutes (strictly excludes hf_alert/Path B)
+    water_sub = classify_water_sources(df, l90_mat, ex)
+    rain_mask = non_alert & water_sub["brief_rain"]
+    hose_mask = non_alert & water_sub["hose_carport_wash"]
+    overflow_mask = non_alert & water_sub["overflow_basin"]
+
     min_hf_ex = np.minimum(ex[:, 22], ex[:, 23])
-    water_mask = (
+    water_generic_mask = (
         non_alert
+        & (~rain_mask)
+        & (~hose_mask)
+        & (~overflow_mask)
         & (min_hf_ex >= 3.0)
         & (ex[:, 20] >= 4.0)
         & ((core_peak_l90 - l90_mat[:, 20]) < 1.5)
     )
 
-    # 4. Low-frequency traffic / A/C / pump machinery (63-250 Hz dominant — true multi-label,
+    # 4. Hallway Inverter A/C (2 kHz PWM / narrow 4 kHz / sustained 63 Hz outdoor condenser load)
+    if "hallway_inverter_ac" in df.columns:
+        hallway_ac_mask = non_alert & df["hallway_inverter_ac"].to_numpy(dtype=bool)
+    else:
+        dip_2k = l90_mat[:, 15] - l90_mat[:, 16]
+        roll_45 = l90_mat[:, 18] - l90_mat[:, 19]
+        sh_5k = l90_mat[:, 19] - l90_mat[:, 16]
+        sust_63 = _sustained_run_mask(l90_mat[:, 0] > AC_HEAVY_LOAD_63HZ_DBFS, AC_HEAVY_LOAD_MIN_MINS)
+        hallway_ac_mask = (
+            non_alert
+            & (ex[:, 18] >= 4.0)
+            & (
+                (dip_2k >= AC_PWM_2K_DIP_DB)
+                | ((roll_45 >= AC_NARROW_4K_ROLL_DB) & (sh_5k <= AC_NARROW_5K_SHOULDER_MAX_DB))
+                | sust_63
+            )
+        )
+
+    # 5. Low-frequency traffic / A/C / pump machinery (63-250 Hz dominant — true multi-label,
     # allowed to co-occur with Water so late-night A/C shows alongside continuous overflow basin)
     lf_max_delta = np.max(delta_mat[:, 0:7], axis=1)
     lf_mask = non_alert & (lf_max_delta >= 6.5)
@@ -771,7 +1005,9 @@ def find_rejected_clusters(
             return
         groups: List[List[int]] = [[int(idxs[0])]]
         for idx in idxs[1:]:
-            if idx - groups[-1][-1] <= 3:
+            prev_i = groups[-1][-1]
+            dt_m = (ts.iloc[idx] - ts.iloc[prev_i]).total_seconds() / 60.0
+            if (idx - prev_i <= 3) and (dt_m <= 3.5):
                 groups[-1].append(int(idx))
             else:
                 groups.append([int(idx)])
@@ -793,10 +1029,14 @@ def find_rejected_clusters(
                 )
             )
 
+    extract(hallway_ac_mask, "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", slice(15, 20), min_len=3)
     extract(cricket_8k_mask, "Nighttime 8 kHz Insect Tones (Crickets)", slice(21, 22), min_len=5)
     if n_bands >= 26:
         extract(ultra_mask, "Evening 16–20 kHz Ultrasonic Events", slice(24, 26), min_len=3)
-    extract(water_mask, "Broadband Water Spray / Fountain / Hose", slice(20, 24), min_len=2)
+        extract(rain_mask, "Water: Brief Rain (1k–16k Flat + RH)", slice(12, 25), min_len=2)
+        extract(hose_mask, "Water: Hose Carport Wash (12.5–16k Var)", slice(22, 25), min_len=2)
+        extract(overflow_mask, "Water: Overflow Basin (16k Steady)", slice(20, 25), min_len=5)
+    extract(water_generic_mask, "Broadband Water Spray / Fountain / Hose", slice(20, 24), min_len=2)
     extract(lf_mask, "Low-Freq Traffic / A/C / Pump (63–250 Hz)", slice(0, 7), min_len=5)
     clusters.sort(key=lambda c: c.start_ts)
     return clusters

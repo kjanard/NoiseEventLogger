@@ -1,4 +1,5 @@
 #include "calibration.h"
+#include "network_sync.h"
 #include "env_sensor.h"
 
 #include <Preferences.h>
@@ -188,8 +189,24 @@ void handleCommand(char *line, const SecondReport_t *latest_sec, bool has_sec) {
 
   char *saveptr = nullptr;
   char *tok0 = strtok_r(line, " \t", &saveptr);
-  if (tok0 == nullptr || strcasecmp(tok0, "CAL") != 0) {
-    Serial.printf("[CAL] Unknown command '%s' (type 'CAL HELP')\n", tok0 ? tok0 : "");
+  if (tok0 == nullptr) {
+    return;
+  }
+
+  if (strcasecmp(tok0, "SYNC") == 0) {
+    char *tok1 = strtok_r(nullptr, " \t", &saveptr);
+    if (tok1 != nullptr && strcasecmp(tok1, "STATUS") == 0) {
+      NetworkSync_PrintSyncStatus();
+    } else {
+      if (!NetworkSync_RequestBatchSync("SERIAL_CLI")) {
+        Serial.println("[Sync] Batch sync unavailable (check WIFI_SSID & BATCH_SYNC_URL in secrets.h)");
+      }
+    }
+    return;
+  }
+
+  if (strcasecmp(tok0, "CAL") != 0) {
+    Serial.printf("[CLI] Unknown command '%s' (type 'CAL HELP', 'SYNC', or 'SYNC STATUS')\n", tok0);
     return;
   }
 

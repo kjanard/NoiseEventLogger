@@ -266,6 +266,7 @@ const char *httpStateLabel(HttpSyncState_t st) {
   switch (st) {
     case HTTP_STATE_DISABLED: return "OFF";
     case HTTP_STATE_IDLE:     return "IDLE";
+    case HTTP_STATE_SYNCING:  return "SYNC";
     case HTTP_STATE_OK:       return "OK";
     case HTTP_STATE_ERR:      return "ERR";
     default:                  return "?";

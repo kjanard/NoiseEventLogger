@@ -1,23 +1,118 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
   "project": "NoiseEventLogger",
-  "detector_ssot_version": "v0.5.2",
-  "updated_at": "2026-12-03T23:20:00+07:00",
+  "detector_ssot_version": "v0.5.2-py-ac-filter",
+  "updated_at": "2026-12-10T14:00:00+07:00",
+  "timezone": "Asia/Bangkok (+07:00)",
+  "site": {
+    "logger_location": "Front Yard (Outdoor) / Bedroom (Indoor Overnight Charging)",
+    "target_property": "Opposite Property",
+    "hardware": "Waveshare ESP32-S3-RLCD-4.2 Acoustic Logger (26x 1/3-octave bands, 63 Hz - 20 kHz, 1-min resolution)"
+  },
   "label_taxonomy": {
     "indoor_charging": "Device indoors on USB charger (often includes bedroom Inverter A/C 16 kHz PWM carrier)",
-    "burner_clean": "Confirmed audible high-pressure gas burner in clean outdoor ambient (Twin-Peak 2k+4k)",
+    "indoor_alarm_or_alert": "Brief 1-2 kHz indoor morning alarm tone in bedroom prior to outdoor deployment",
+    "indoor_bedroom_ac_or_snoring": "Overnight indoor bedroom low-frequency A/C or snoring activity",
+    "burner_clean": "Confirmed audible high-pressure gas burner in clean outdoor ambient",
     "burner_water_masked": "Confirmed audible gas burner overlapping with nearby solar fountain / water spray",
-    "burner_medium_throttled": "Audible moderate/throttled burner with odor (elevated 4-6.3 kHz, weaker 2 kHz; future ML target)",
+    "burner_medium_throttled": "Confirmed moderate/throttled true gas burner with odor (broad 4-6.3 kHz hump: 4k-5k ~+1.1 dB, 5k/6.3k +1.8..+2.0 dB above 2.5k, 2k-2.5k ~+0.8 dB)",
     "burner_low_simmer": "Reduced/simmer burner level above evening floor (future ML target)",
     "burner_very_faint": "Very faint simmer audible only from middle of street (below mic SNR threshold)",
     "burner_off": "Confirmed gas burner OFF (clean negative control)",
-    "water_overflow_basin": "Continuous front-yard overflow basin / fountain broadband water hiss (6.3-12.5 kHz)",
-    "water_spray_hose": "Intermittent hose wash / garden water spray",
+    "hallway_inverter_ac": "Hallway Inverter A/C outdoor unit near logger (2 kHz PWM harmonic 2k-2.5k >= +1.8 dB, narrow 4k steep roll-off 4k-5k >= +2.0 dB with low 5k/6.3k shoulder, or sustained 63 Hz > -66 dBFS load)",
+    "hallway_inverter_ac_wind": "Hallway Inverter A/C fan blowing wind onto mic (63-500 Hz LEQ buffeting, clips/overloads, L90 quiet)",
+    "hallway_inverter_ac_rampdown": "Hallway Inverter A/C narrow 4 kHz tone ramping down and cutting off cleanly",
+    "overflow_basin": "Front-yard overflow basin / continuous fountain (steady rectangular 12.5k ~-73..-75 dBFS & 16k ~-62..-65 dBFS, low variance std < 1.2 dB)",
+    "hose_carport_wash": "High-pressure hose / carport wash (low bands quiet, steep HF peaking 12.5-16 kHz at -45..-58 dBFS with high minute-to-minute variance std > 2.0 dB)",
+    "brief_rain": "Brief rainfall (broadband flat lift across 800 Hz - 16 kHz +11..+16 dB, low 63 Hz, accompanied by elevated/rising RH ~68-71%)",
+    "water_overflow_basin": "Legacy alias for continuous front-yard overflow basin broadband water hiss (6.3-16 kHz)",
+    "water_spray_hose": "Legacy alias for intermittent hose wash / garden water spray",
+    "birds_or_brief_fountain": "Intermittent 4-6.3 kHz LEQ spikes with quiet L90 (nearby birds or brief splash)",
+    "bma_grass_trimming": "Municipal broadband grass trimming machinery (extreme broadband LA90 up to -40.3 dBFS)",
+    "bma_vehicle_rumble": "Heavy municipal truck / vehicle idle rumble (63 Hz surging up to -26.7 dBFS)",
+    "tonal_3k15_unknown": "Isolated narrowband 2.5-3.15 kHz tonal anomaly (peaking up to -55.4 dBFS)",
     "crickets_8k": "Nighttime 8 kHz narrowband insect chorus",
+    "ultrasonic_16k": "Evening/nighttime 16-20 kHz ultrasonic activity",
     "insects_10k_16k_ultrasonic": "Evening narrowband 10 kHz insects and 16-20 kHz ultrasonic activity",
     "traffic_morning_lf": "Morning 63-250 Hz road traffic / pump activity",
     "ac_night_lf": "Late-night 63-250 Hz A/C compressor activity",
     "own_car_transient": "Resident vehicle arrival/departure transient (not burner)"
+  },
+  "reference_positive_baseline": {
+    "date": "2026-12-03",
+    "csv": "logs/2026-12-03.csv",
+    "window_local": ["12:10", "13:55"],
+    "label": "true_burner",
+    "notes": "Confirmed high-pressure gas burner active after overflow basin unplugged; positive reference for Hallway Inverter A/C vs True Burner discrimination.",
+    "metrics": {
+      "rows": 106,
+      "la90_median": -68.4,
+      "laeq_median": -64.35,
+      "clips_sum": 0,
+      "hf_alert_sum_v052": 4,
+      "l90_key_bands_median": {
+        "63Hz": -70.65,
+        "250Hz": -80.0,
+        "1kHz": -80.6,
+        "2kHz": -83.6,
+        "2.5kHz": -84.4,
+        "3.15kHz": -83.85,
+        "4kHz": -80.9,
+        "5kHz": -82.0,
+        "6.3kHz": -82.45,
+        "8kHz": -85.7,
+        "12.5kHz": -84.4,
+        "16kHz": -80.6
+      },
+      "spectral_deltas_median_db": {
+        "2k_minus_2k5": 0.8,
+        "4k_minus_2k5": 3.3,
+        "5k_minus_2k5": 1.95,
+        "6k3_minus_2k5": 1.75,
+        "4k_minus_5k": 1.1,
+        "4k_leq_minus_l90": 3.55,
+        "16k_std": 1.36
+      }
+    }
+  },
+  "classifier_discrimination_rules": {
+    "hallway_inverter_ac_vs_true_burner": {
+      "description": "Hallway Inverter A/C outdoor unit near logger triggered 67 onboard (69 offline v0.5.2) false hf_alert minutes on 2026-12-06.",
+      "rules": [
+        {
+          "id": "ac_pwm_2k_harmonic",
+          "condition": "(l90_2k - l90_2k5) >= 1.8 dB (implemented >= 1.75 dB for float precision)",
+          "observed_ac_db": [1.9, 4.3],
+          "observed_true_burner_db": 0.8,
+          "action": "classify_as_hallway_inverter_ac"
+        },
+        {
+          "id": "ac_narrow_4k_steep_5k_dropoff",
+          "condition": "(l90_4k - l90_5k) >= 2.0 dB AND (l90_5k - l90_2k5) <= 1.0 dB",
+          "observed_ac_4k_minus_5k_db": [2.0, 3.2],
+          "observed_true_burner_4k_minus_5k_db": 1.1,
+          "observed_true_burner_5k_shoulder_db": 1.95,
+          "action": "classify_as_hallway_inverter_ac"
+        },
+        {
+          "id": "ac_heavy_load_63hz_rumble",
+          "condition": "l90_63 > -66.0 dBFS sustained (>= 5 min) concurrent with 4 kHz emergence",
+          "observed_ac_63hz_dbfs": -62.0,
+          "observed_true_burner_63hz_dbfs": -70.65,
+          "action": "classify_as_hallway_inverter_ac"
+        },
+        {
+          "id": "ac_wind_buffeting_or_transient_crest",
+          "condition": "crest_4k > 7.5 dB OR crest_2k > 8.5 dB OR (clips > 0 / bb_peak >= -10 dBFS with 63-500 Hz LEQ)",
+          "action": "reject_non_stationary_wind_or_transient"
+        }
+      ]
+    },
+    "water_source_taxonomy": {
+      "brief_rain": "Flat broadband lift 800 Hz - 16 kHz (+7..+16 dB), l90_1k > -78.0, l90_4k > -78.0, l90_63 < -65.0, |l90_12k5 - l90_1k| <= 5.0, l90_16k - l90_1k <= 9.0, RH >= 68%",
+      "hose_carport_wash": "Low bands quiet (l90_63 < -66, l90_1k < -73), steep HF slope peaking 12.5-16 kHz (l90_12k5 > -65.5, l90_16k > -58.5, 16k - 1k >= 16 dB) with high minute-to-minute variance (std > 1.8 dB)",
+      "overflow_basin": "Low bands quiet (l90_63 < -65, l90_1k < -74), steady rectangular water shelf (ex_6k3 >= 4, min(ex_10k,ex_12k5) >= 3, l90_16k in [-73.5, -58.5] dBFS) with low variance (min left/right 5m std <= 1.5 dB)"
+    }
   },
   "days": [
     {
@@ -43,16 +138,17 @@
       "firmware_phase": "Phase 4 (26-band @ 48 kHz, +33.0 dB gain)",
       "outdoor_start": "06:59:45",
       "fountain_status": "intermittent_spray",
+      "review_note": "Morning 07:00-08:26 and 10:42-11:00 contain 2k-2.5k >= +2.0 dB & 4k-5k >= +2.5 dB signatures identical to 2026-12-06 hallway_inverter_ac; under review for potential AC overlap with burner.",
       "regression": {
         "evening_cutoff": "18:42",
         "expected_evening_alerts": 0,
-        "expected_confirmed_min": 110,
+        "expected_confirmed_min_v052": 110,
         "expected_placement_qa_warn": false
       },
       "segments": [
         { "start": "00:00", "end": "06:58", "label": "indoor_charging", "notes": "Indoor quiet night before outdoor deployment" },
-        { "start": "07:00", "end": "08:50", "label": "burner_clean", "notes": "KEY-marked morning gas burner + 08:51 patrol drop" },
-        { "start": "10:42", "end": "11:00", "label": "burner_clean", "notes": "Verified daytime burner restart with passing traffic" },
+        { "start": "07:00", "end": "08:50", "label": "burner_clean", "notes": "KEY-marked morning gas burner + 08:51 patrol drop (note: 2 kHz PWM peak present 07:00-08:26)" },
+        { "start": "10:42", "end": "11:00", "label": "burner_clean", "notes": "KEY-marked 10:42-11:00 event (2k+4k+16k harmonic comb; review for hallway AC overlap)" },
         { "start": "14:17", "end": "14:20", "label": "water_spray_hose", "notes": "Broadband hose/water spray confounder" },
         { "start": "18:20", "end": "19:12", "label": "water_spray_hose", "notes": "Evening broadband water spray confounder" },
         { "start": "18:37", "end": "20:23", "label": "insects_10k_16k_ultrasonic", "notes": "Evening 16-20 kHz ultrasonic activity (burner OFF)" },
@@ -65,19 +161,18 @@
       "firmware_phase": "Phase 5 v0.5.1 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
       "outdoor_start": "06:46:45",
       "fountain_status": "solar_fountain_daytime_and_evening",
+      "review_note": "08:07-09:44 and 11:29-14:29 exhibit strong 2k-2.5k (+2.4..+5.9 dB) + 4k + 16k comb similar to 2026-12-06 hallway_inverter_ac; flagged for user audit.",
       "regression": {
         "evening_cutoff": "18:00",
         "expected_evening_alerts": 0,
-        "expected_confirmed_min": 223,
-        "expected_morning_min_ge": 75,
-        "expected_noon_wm_min_gt": 130,
+        "expected_confirmed_min_v052": 223,
         "expected_afternoon_1540_1725_alerts": 0,
         "expected_placement_qa_warn": true
       },
       "segments": [
         { "start": "06:46", "end": "07:54", "label": "traffic_morning_lf", "notes": "Morning traffic + early hose spray (marker=1 left latched while at work)" },
-        { "start": "08:07", "end": "09:44", "label": "burner_clean", "notes": "Morning loud Twin-Peak burner (76m confirmed)" },
-        { "start": "11:29", "end": "14:29", "label": "burner_water_masked", "notes": "Noon burner overlapping solar fountain (147m recovered via Path B)" },
+        { "start": "08:07", "end": "09:44", "label": "burner_clean", "notes": "Morning 2k+4k Twin-Peak (76m in v0.5.2; review for hallway AC overlap)" },
+        { "start": "11:29", "end": "14:29", "label": "burner_water_masked", "notes": "Noon 2k+4k overlapping solar fountain (147m in v0.5.2; review for hallway AC overlap)" },
         { "start": "15:40", "end": "17:25", "label": "burner_off", "notes": "Brief non-burner spikes (must reject -> 0 alerts)" },
         { "start": "18:00", "end": "21:15", "label": "insects_10k_16k_ultrasonic", "notes": "Evening fountain + 20 kHz ultrasonic (burner OFF)" }
       ]
@@ -89,6 +184,7 @@
       "outdoor_start": "06:12:28",
       "fountain_status": "continuous_overflow_basin_0943_2300",
       "is_negative_control": true,
+      "true_burner_present": false,
       "regression": {
         "evening_cutoff": "18:30",
         "expected_evening_alerts": 0,
@@ -98,7 +194,7 @@
       "segments": [
         { "start": "00:00", "end": "06:09", "label": "indoor_charging", "notes": "Bedroom USB charging + Inverter A/C 16 kHz PWM carrier (-72 dBFS)" },
         { "start": "06:12", "end": "09:42", "label": "burner_off", "notes": "Confirmed rest day (no burner; includes 06:12-07:47 traffic and 08:18-08:55 non-burner bursts)" },
-        { "start": "09:43", "end": "23:00", "label": "water_overflow_basin", "notes": "797m continuous front-yard overflow basin negative control (0 FP required)" },
+        { "start": "09:43", "end": "23:00", "label": "overflow_basin", "notes": "797m continuous front-yard overflow basin negative control (0 FP required)" },
         { "start": "18:40", "end": "23:00", "label": "insects_10k_16k_ultrasonic", "notes": "Evening 16 kHz ultrasonic overlapping overflow basin" },
         { "start": "21:05", "end": "23:00", "label": "ac_night_lf", "notes": "Late-night 63-250 Hz A/C overlapping overflow basin" }
       ]
@@ -110,21 +206,114 @@
       "outdoor_start": "07:03:02",
       "fountain_status": "unplugged_off",
       "board_placement": "identical_to_2026-12-01",
+      "true_burner_present": true,
       "regression": {
         "evening_cutoff": "18:30",
         "expected_evening_alerts": 0,
         "expected_confirmed_min": 4,
-        "expected_firmware_parity_pct": 100.0,
+        "must_preserve_true_burner_window": ["12:10", "13:55"],
         "expected_placement_qa_warn": false
       },
       "segments": [
         { "start": "00:00", "end": "07:00", "label": "indoor_charging", "notes": "Indoor charging (includes 00:13:09 v0.5.2 firmware flash reboot)" },
         { "start": "08:30", "end": "10:30", "label": "burner_very_faint", "notes": "Very faint simmer audible only from middle of road" },
-        { "start": "11:00", "end": "13:55", "label": "burner_medium_throttled", "notes": "Audible moderate/throttled burner with odor (4-6.3 kHz elevated, 2 kHz borderline ~+3.5 dB; key ML training case)" },
+        { "start": "11:00", "end": "13:55", "label": "burner_medium_throttled", "notes": "Confirmed audible true burner with odor (12:10-13:55 positive reference: 4k-5k ~+1.1 dB, 5k/6.3k +1.8..+2.0 dB above 2.5k, 2k-2.5k ~+0.8 dB)" },
         { "start": "13:05", "end": "13:10", "label": "own_car_transient", "notes": "Resident car departure around 13:07 (transient, not burner peak)" },
         { "start": "14:00", "end": "17:15", "label": "burner_low_simmer", "notes": "Reduced burner simmer (~-83 dBFS @ 4 kHz), still above evening floor" },
         { "start": "17:30", "end": "22:28", "label": "burner_off", "notes": "Confirmed OFF (~17:51 cliff to -86.1 dBFS @ 4 kHz); evening narrowband 10 kHz + 16 kHz insects" },
         { "start": "19:55", "end": "20:05", "label": "own_car_transient", "notes": "Resident car return near 20:00" }
+      ]
+    },
+    {
+      "date": "2026-12-04",
+      "day_of_week": "Friday",
+      "csv": "logs/2026-12-04.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "06:49:03",
+      "fountain_status": "off",
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "regression": {
+        "evening_cutoff": "18:30",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 0,
+        "onboard_hf_alert_minutes": 0,
+        "must_reject_false_positives": [
+          "hallway_inverter_ac_wind",
+          "birds_or_brief_fountain",
+          "ultrasonic_16k"
+        ]
+      },
+      "segments": [
+        { "start": "00:00", "end": "06:45", "label": "indoor_charging", "notes": "Bedroom USB charging (brief 1-2 kHz morning alarm spike at 06:30)" },
+        { "start": "06:30", "end": "06:30", "label": "indoor_alarm_or_alert", "notes": "Brief 1-2 kHz indoor morning alarm tone in bedroom" },
+        { "start": "09:43", "end": "14:13", "label": "hallway_inverter_ac_wind", "notes": "Hallway Inverter A/C outdoor unit blowing wind onto mic: 63-500 Hz LEQ buffeting, peak 10:27-10:58 with clips=8, overload=2, bb_peak=0.0 dBFS" },
+        { "start": "16:08", "end": "16:36", "label": "birds_or_brief_fountain", "notes": "Intermittent 4-6.3 kHz LEQ spikes while L90 remained quiet (nearby birds or brief splash)" },
+        { "start": "18:47", "end": "23:59", "label": "ultrasonic_16k", "notes": "Evening/overnight 16 kHz ultrasonic activity (median -58.6 dBFS, std 9.1 dB; left outdoors overnight)" }
+      ]
+    },
+    {
+      "date": "2026-12-05",
+      "day_of_week": "Saturday",
+      "csv": "logs/2026-12-05.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "00:00:03",
+      "fountain_status": "off_except_hose_wash_1219_1238",
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "deployment_notes": "Continued outdoors overnight from Dec 4 until low-battery sleep at 06:06 (3348 mV); 85-min power-off gap 06:07-07:31; outdoors on powerbank 07:32-22:35.",
+      "regression": {
+        "evening_cutoff": "18:30",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 0,
+        "onboard_hf_alert_minutes": 0,
+        "must_reject_false_positives": [
+          "bma_grass_trimming",
+          "hose_carport_wash",
+          "ultrasonic_16k"
+        ]
+      },
+      "segments": [
+        { "start": "00:00", "end": "05:55", "label": "ultrasonic_16k", "notes": "Overnight outdoor 16 kHz ultrasonic activity prior to low-battery shutdown at 06:06" },
+        { "start": "09:09", "end": "09:53", "label": "bma_grass_trimming", "notes": "Municipal broadband grass trimming (extreme broadband LA90 up to -40.3 dBFS, 1k-16k elevated +19..+21 dB)" },
+        { "start": "12:19", "end": "12:38", "label": "hose_carport_wash", "notes": "Carport hose wash: low bands quiet (63 Hz -71.7, 1 kHz -77.9), steep HF peaking 12.5-16 kHz at -45..-54 dBFS (std16=9.5 dB)" },
+        { "start": "18:45", "end": "21:10", "label": "ultrasonic_16k", "notes": "Evening 16 kHz ultrasonic activity (median -55.4 dBFS, std 9.8 dB)" }
+      ]
+    },
+    {
+      "date": "2026-12-06",
+      "day_of_week": "Sunday",
+      "csv": "logs/2026-12-06.csv",
+      "firmware_phase": "Phase 5 v0.5.2 (26-band @ 48 kHz, +33.0 dB, SHTC3)",
+      "outdoor_start": "06:44:27",
+      "fountain_status": "overflow_basin_1110_1139_and_brief_rain_1745_1749",
+      "is_negative_control": true,
+      "true_burner_present": false,
+      "regression": {
+        "evening_cutoff": "18:30",
+        "expected_evening_alerts": 0,
+        "expected_confirmed_min": 0,
+        "onboard_hf_alert_minutes": 67,
+        "must_reject_false_positives": [
+          "hallway_inverter_ac",
+          "hallway_inverter_ac_rampdown",
+          "bma_vehicle_rumble",
+          "overflow_basin",
+          "tonal_3k15_unknown",
+          "brief_rain",
+          "ultrasonic_16k"
+        ]
+      },
+      "segments": [
+        { "start": "00:00", "end": "06:40", "label": "indoor_charging", "notes": "Bedroom USB charging overnight" },
+        { "start": "02:14", "end": "03:01", "label": "indoor_bedroom_ac_or_snoring", "notes": "Indoor bedroom low-frequency A/C or snoring activity" },
+        { "start": "09:43", "end": "09:48", "label": "bma_vehicle_rumble", "notes": "Municipal truck/vehicle idle rumble (63 Hz surging up to -26.7 dBFS, median -33.7 dBFS)" },
+        { "start": "11:10", "end": "11:39", "label": "overflow_basin", "notes": "Steady 30-min overflow basin run (12.5k ~-73..-75 dBFS, 16k ~-62.5..-65 dBFS, std16=0.91 dB)" },
+        { "start": "12:44", "end": "17:25", "label": "hallway_inverter_ac", "notes": "Primary hard negative causing 67 onboard / 69 offline v0.5.2 false hf_alert min: Phase 1 PWM (12:44-13:11, 2k-2.5k +2.9..+5.3 dB), Phase 2 Heavy Load (13:35-14:09, 63 Hz -62 dBFS + 2k PWM), mid-afternoon narrow 4k + transient bursts" },
+        { "start": "16:42", "end": "16:45", "label": "tonal_3k15_unknown", "notes": "Isolated 2.5-3.15 kHz tonal anomaly peaking up to -55.4 dBFS" },
+        { "start": "17:45", "end": "17:49", "label": "brief_rain", "notes": "Brief rain shower: flat broadband lift 800 Hz - 16 kHz (+11..+16 dB), RH 70-71%, slight Temp drop" },
+        { "start": "18:27", "end": "23:46", "label": "ultrasonic_16k", "notes": "Evening/nighttime 16 kHz ultrasonic activity" },
+        { "start": "19:08", "end": "19:58", "label": "hallway_inverter_ac_rampdown", "notes": "Hallway Inverter A/C narrow 4 kHz tone (4k-5k +2.1..+4.0 dB, 5k-2.5k ~0 dB) ramping down and cutting off sharply at 20:00" }
       ]
     }
   ]

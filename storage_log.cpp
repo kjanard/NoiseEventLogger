@@ -4,6 +4,9 @@
 #include "config.h"
 
 #include <SD_MMC.h>
+#include <ctype.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,12 +28,32 @@ constexpr const char *CSV_HEADER =
 
 constexpr const char *P5_HEADER_PREFIX = "ts,uptime_s,unit,cal_db,gain_db,marker,";
 
-bool     s_sd_ok                = false;
-uint32_t s_last_mount_try       = 0;
-char     s_last_path[48]        = "NONE";
-char     s_verified_p5_path[48] = "";
-char     s_verified_date[16]    = "";
-uint32_t s_last_file_bytes      = 0;
+bool              s_sd_ok                = false;
+uint32_t          s_last_mount_try       = 0;
+char              s_last_path[48]        = "NONE";
+char              s_verified_p5_path[48] = "";
+char              s_verified_date[16]    = "";
+uint32_t          s_last_file_bytes      = 0;
+SemaphoreHandle_t s_sd_mutex             = nullptr;
+
+class SdLockGuard {
+ public:
+  explicit SdLockGuard(TickType_t timeout = pdMS_TO_TICKS(5000)) {
+    if (s_sd_mutex != nullptr) {
+      locked_ = (xSemaphoreTake(s_sd_mutex, timeout) == pdTRUE);
+    } else {
+      locked_ = true;
+    }
+  }
+  ~SdLockGuard() {
+    if (locked_ && s_sd_mutex != nullptr) {
+      xSemaphoreGive(s_sd_mutex);
+    }
+  }
+  bool ok() const { return locked_; }
+ private:
+  bool locked_ = false;
+};
 
 bool appendFmt(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
   if (*pos >= cap) {
@@ -122,10 +145,18 @@ bool isPhase5HeaderOrEmpty(const char *path) {
 }  // namespace
 
 bool StorageLog_Init() {
+  if (s_sd_mutex == nullptr) {
+    s_sd_mutex = xSemaphoreCreateMutex();
+  }
+  SdLockGuard guard;
+  if (!guard.ok()) {
+    return false;
+  }
   return mountSdMmc();
 }
 
 void StorageLog_Shutdown() {
+  SdLockGuard guard;
   if (s_sd_ok) {
     SD_MMC.end();
     s_sd_ok = false;
@@ -145,6 +176,10 @@ bool StorageLog_AppendMinute(const MinuteReport_t &rec,
                              bool env_ok,
                              float temp_c,
                              float rh_pct) {
+  SdLockGuard guard;
+  if (!guard.ok()) {
+    return false;
+  }
   if (!s_sd_ok) {
     const uint32_t now_ms = millis();
     if ((now_ms - s_last_mount_try) < SD_REMOUNT_RETRY_MS || !mountSdMmc()) {
@@ -273,4 +308,141 @@ const char *StorageLog_GetLastFilePath() {
 
 uint32_t StorageLog_GetLastFileBytes() {
   return s_last_file_bytes;
+}
+
+size_t StorageLog_ListCsvFiles(StorageLogFileInfo_t *out_files, size_t max_files) {
+  if (out_files == nullptr || max_files == 0) {
+    return 0;
+  }
+  SdLockGuard guard(pdMS_TO_TICKS(2000));
+  if (!guard.ok() || !s_sd_ok) {
+    return 0;
+  }
+
+  File dir = SD_MMC.open(LOG_DIR_PATH);
+  if (!dir || !dir.isDirectory()) {
+    if (dir) dir.close();
+    return 0;
+  }
+
+  // Keep up to 32 CSV entries in local stack, sort descending by filename (newest YYYY-MM-DD first)
+  constexpr size_t MAX_SCAN = 32;
+  StorageLogFileInfo_t tmp[MAX_SCAN];
+  size_t found = 0;
+
+  File entry = dir.openNextFile();
+  while (entry) {
+    if (!entry.isDirectory()) {
+      const char *raw_name = entry.name();
+      const char *base = raw_name;
+      if (base != nullptr) {
+        const char *slash = strrchr(base, '/');
+        if (slash != nullptr) {
+          base = slash + 1;
+        }
+        const size_t nlen = strlen(base);
+        const uint32_t sz = static_cast<uint32_t>(entry.size());
+        // Skip hidden/OS metadata files (e.g. macOS "._2026-12-19.csv") and require alphanumeric start
+        if (sz > 0 && nlen > 4 && nlen < sizeof(tmp[0].name) &&
+            isalnum(static_cast<unsigned char>(base[0])) &&
+            strcasecmp(base + (nlen - 4), ".csv") == 0) {
+          if (found < MAX_SCAN) {
+            snprintf(tmp[found].name, sizeof(tmp[found].name), "%s", base);
+            tmp[found].size_bytes = sz;
+            found++;
+          } else {
+            // Replace lexicographically oldest entry if this one is newer
+            size_t oldest = 0;
+            for (size_t i = 1; i < MAX_SCAN; ++i) {
+              if (strcmp(tmp[i].name, tmp[oldest].name) < 0) {
+                oldest = i;
+              }
+            }
+            if (strcmp(base, tmp[oldest].name) > 0) {
+              snprintf(tmp[oldest].name, sizeof(tmp[oldest].name), "%s", base);
+              tmp[oldest].size_bytes = sz;
+            }
+          }
+        }
+      }
+    }
+    entry.close();
+    entry = dir.openNextFile();
+  }
+  dir.close();
+
+  // Sort descending (newest date first)
+  for (size_t i = 0; i < found; ++i) {
+    for (size_t j = i + 1; j < found; ++j) {
+      if (strcmp(tmp[j].name, tmp[i].name) > 0) {
+        const StorageLogFileInfo_t swap_item = tmp[i];
+        tmp[i] = tmp[j];
+        tmp[j] = swap_item;
+      }
+    }
+  }
+
+  const size_t count = (found < max_files) ? found : max_files;
+  for (size_t i = 0; i < count; ++i) {
+    out_files[i] = tmp[i];
+  }
+  return count;
+}
+
+int StorageLog_ReadChunkLineAligned(const char *filename,
+                                    uint32_t offset,
+                                    uint8_t *out_buf,
+                                    size_t max_bytes,
+                                    uint32_t *out_total_size) {
+  if (filename == nullptr || filename[0] == '\0' || out_buf == nullptr || max_bytes == 0) {
+    return -1;
+  }
+  if (strchr(filename, '/') != nullptr || strstr(filename, "..") != nullptr) {
+    return -1;
+  }
+
+  SdLockGuard guard(pdMS_TO_TICKS(2000));
+  if (!guard.ok() || !s_sd_ok) {
+    return -1;
+  }
+
+  char path[64];
+  snprintf(path, sizeof(path), "%s/%s", LOG_DIR_PATH, filename);
+  File f = SD_MMC.open(path, FILE_READ);
+  if (!f) {
+    return -1;
+  }
+
+  const uint32_t total = static_cast<uint32_t>(f.size());
+  if (out_total_size != nullptr) {
+    *out_total_size = total;
+  }
+  if (offset >= total) {
+    f.close();
+    return 0;
+  }
+
+  if (!f.seek(offset)) {
+    f.close();
+    return -1;
+  }
+
+  const size_t remaining = static_cast<size_t>(total - offset);
+  const size_t want = (remaining < max_bytes) ? remaining : max_bytes;
+  const size_t nread = f.read(out_buf, want);
+  f.close();
+
+  if (nread == 0) {
+    return 0;
+  }
+
+  // If more bytes follow in the file, trim chunk back to the last '\n' so every POST is line-aligned
+  if (offset + nread < total) {
+    for (size_t i = nread; i > 0; --i) {
+      if (out_buf[i - 1] == '\n') {
+        return static_cast<int>(i);
+      }
+    }
+  }
+  return static_cast<int>(nread);
 }

@@ -15,3 +15,9 @@ static constexpr const char *WIFI_SSID         = "";
 static constexpr const char *WIFI_PASSWORD     = "";
 static constexpr const char *INGEST_URL        = "";
 static constexpr const char *INGEST_AUTH_TOKEN = "";
+
+// Optional Phase 6: Incremental Batch CSV Sync over HTTPS (battery-friendly W:SLP)
+// Example: #define BATCH_SYNC_URL   "https://example.com/noiselog/api/upload.php"
+//          #define BATCH_SYNC_TOKEN "your-strong-random-token"
+#define BATCH_SYNC_URL   ""
+#define BATCH_SYNC_TOKEN ""

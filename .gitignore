@@ -9,3 +9,7 @@ __pycache__/
 logs/
 reports/
 .vscode/
+.env
+web/config.php
+web/data/*
+!web/data/.htaccess

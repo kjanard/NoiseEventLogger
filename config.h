@@ -126,6 +126,16 @@ static constexpr uint32_t RLCD_REFRESH_INTERVAL_MS = 1000UL;
 static constexpr uint32_t SD_REMOUNT_RETRY_MS = 60000UL;
 static constexpr uint8_t BAT_ADC_SAMPLES = 16;
 
+// --- Phase 6: Incremental HTTPS Batch CSV Sync (Battery-Friendly W:SLP) ---
+static constexpr uint32_t BATCH_SYNC_OUTDOOR_INTERVAL_MS = 2UL * 3600UL * 1000UL; // 2h on outdoor battery
+static constexpr uint32_t BATCH_SYNC_CHARGE_INTERVAL_MS  = 15UL * 60UL * 1000UL;  // 15m while charging/USB
+static constexpr uint32_t BATCH_SYNC_CHARGE_VBAT_MV      = 4120U;                 // Charging voltage threshold
+static constexpr uint32_t BATCH_SYNC_MIN_VBAT_MV         = 3500U;                 // Skip periodic Wi-Fi sync if low bat
+static constexpr size_t   BATCH_SYNC_CHUNK_BYTES         = 12288U;                // 12 KB line-aligned upload chunk
+static constexpr uint8_t  BATCH_SYNC_MAX_FILES_PER_RUN   = 7U;                    // Sync up to 7 newest daily CSVs
+static constexpr uint16_t BATCH_SYNC_HTTP_TIMEOUT_MS     = 8000U;                 // TLS connect/read timeout
+static constexpr uint32_t KEY_SYNC_LONG_PRESS_MS         = 1500UL;                // Hold KEY >= 1.5s to trigger SYNC NOW
+
 // --- Phase 5: SHTC3 Ambient Temperature & Humidity Sensor (0x70) ---
 static constexpr uint32_t ENV_POLL_INTERVAL_MS = 10000UL; // Non-blocking 10s poll (6x/min)
 static constexpr float DEFAULT_TEMP_OFFSET_C = -4.0f;     // Matches Waveshare SHTC3_PETP_VOL = 4 (-4.0C steady-state trim)

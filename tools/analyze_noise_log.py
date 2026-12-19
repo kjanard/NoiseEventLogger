@@ -84,13 +84,41 @@ plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Segoe UI", "Tahoma", "Arial"]
 plt.rcParams["axes.unicode_minus"] = False
 
 
-def format_hourly_xaxis(ax: plt.Axes, ts: pd.Series) -> None:
-    """Configure 1-hour major ticks (%H:%M) and clean 30-min minor ticks (safe for 1-row CSVs)."""
+def compute_xaxis_bounds(ts: pd.Series, full_day_axis: bool = True) -> Tuple[pd.Timestamp, pd.Timestamp, bool]:
+    """Return (x_start, x_end, is_full_day). Locks single-day charts to 00:00–24:00 by default."""
+    if full_day_axis and len(ts) > 0 and ts.iloc[0].date() == ts.iloc[-1].date():
+        x_start = ts.iloc[0].normalize()
+        x_end = x_start + pd.Timedelta(hours=24)
+        return x_start, x_end, True
+    span_hours = (ts.iloc[-1] - ts.iloc[0]).total_seconds() / 3600.0 if len(ts) > 1 else 0.0
+    pad = pd.Timedelta(minutes=10 if span_hours < 0.2 else 6)
+    return ts.iloc[0] - pad, ts.iloc[-1] + pad, False
+
+
+def format_hourly_xaxis(ax: plt.Axes, ts: pd.Series, full_day_axis: bool = True) -> None:
+    """Configure 1-hour major ticks (%H:%M, with 24:00 end tick on full-day mode) and 30-min minor ticks."""
     tz_info = ts.dt.tz
+    x_start, x_end, is_full_day = compute_xaxis_bounds(ts, full_day_axis=full_day_axis)
+    if is_full_day:
+        x_end_num = mdates.date2num(x_end)
+        major_ticks = [mdates.date2num(x_start + pd.Timedelta(hours=h)) for h in range(25)]
+        minor_ticks = [mdates.date2num(x_start + pd.Timedelta(hours=h, minutes=30)) for h in range(24)]
+        ax.set_xlim(x_start, x_end)
+        ax.xaxis.set_major_locator(mticker.FixedLocator(major_ticks))
+        ax.xaxis.set_minor_locator(mticker.FixedLocator(minor_ticks))
+
+        def _fmt_24h(x: float, _pos: int) -> str:
+            if x >= x_end_num - 1e-5:
+                return "24:00"
+            return mdates.num2date(x, tz=tz_info).strftime("%H:%M")
+
+        ax.xaxis.set_major_formatter(mticker.FuncFormatter(_fmt_24h))
+        ax.tick_params(axis="x", labelsize=8.1)
+        return
+
     span_hours = (ts.iloc[-1] - ts.iloc[0]).total_seconds() / 3600.0 if len(ts) > 1 else 0.0
     if span_hours < 0.2:
-        pad = pd.Timedelta(minutes=10)
-        ax.set_xlim(ts.iloc[0] - pad, ts.iloc[-1] + pad)
+        ax.set_xlim(x_start, x_end)
         ax.xaxis.set_major_locator(mdates.MinuteLocator(interval=5, tz=tz_info))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=tz_info))
         ax.tick_params(axis="x", labelsize=8.5)
@@ -102,8 +130,7 @@ def format_hourly_xaxis(ax: plt.Axes, ts: pd.Series) -> None:
     if interval == 1:
         ax.xaxis.set_minor_locator(mdates.MinuteLocator(byminute=[0, 30], tz=tz_info))
     ax.tick_params(axis="x", labelsize=8.5)
-    pad = pd.Timedelta(minutes=6)
-    ax.set_xlim(ts.iloc[0] - pad, ts.iloc[-1] + pad)
+    ax.set_xlim(x_start, x_end)
 
 
 def layout_non_overlapping_callouts(
@@ -152,6 +179,7 @@ def plot_executive_summary(
     evening_cutoff: Optional[str] = None,
     rejected_raw: Optional[List[RejectedCluster]] = None,
     masking: Optional[LocalMaskingInfo] = None,
+    full_day_axis: bool = True,
 ) -> None:
     """Render stakeholder-friendly 3-section Executive Summary PNG:
     (a) 4 KPI Cards (+ Placement QA status & optional Local HF Masking warning banner),
@@ -346,12 +374,13 @@ def plot_executive_summary(
         bottom=0.062,
     )
 
-    # --- (b) 6-Lane Event Swimlane / Gantt Timeline ---
+    # --- (b) 7-Lane Event Swimlane / Gantt Timeline ---
     ax_gantt = fig.add_subplot(gs[0])
     lane_specs = [
         ("TARGET: Gas Burner\n(Clean, 2–5 kHz)", "TARGET_CLEAN", "#c0392b", 0.54),
         ("TARGET: Burner + Water\nOverlap (Twin-Peak)", "TARGET_WM", "#e67e22", 0.54),
-        ("Water / Fountain / Hose", "Broadband Water Spray / Fountain / Hose", "#0097a7", 0.44),
+        ("Hallway Inverter A/C\n(2k/4k PWM / 63Hz)", "Hallway Inverter A/C (2k/4k PWM / 63Hz Load)", "#6c5ce7", 0.44),
+        ("Water / Rain / Hose /\nOverflow Basin", "WATER_LANE", "#0097a7", 0.44),
         ("Low-Freq Traffic / A/C /\nPump (63–250 Hz)", "Low-Freq Traffic / A/C / Pump (63–250 Hz)", "#b7950b", 0.44),
         ("Crickets (8 kHz)", "Nighttime 8 kHz Insect Tones (Crickets)", "#8d6e63", 0.44),
         ("Ultrasonic (16–20 kHz)", "Evening 16–20 kHz Ultrasonic Events", "#c2185b", 0.44),
@@ -370,9 +399,53 @@ def plot_executive_summary(
         ax_gantt.axhline(y_pos - 0.48, color="#e5e8e8", linewidth=0.7, zorder=1)
     ax_gantt.axhline(y_positions[1] - 0.48, color="#bdc3c7", linewidth=1.1, linestyle="-", zorder=2)
 
-    x_lo_num = mdates.date2num(ts.iloc[0])
-    x_hi_num = mdates.date2num(ts.iloc[-1])
+    x_start_dt, x_end_dt, is_full_day = compute_xaxis_bounds(ts, full_day_axis=full_day_axis)
+    x_lo_num = mdates.date2num(x_start_dt)
+    x_hi_num = mdates.date2num(x_end_dt)
     span_num = max(x_hi_num - x_lo_num, 1.0 / 1440.0)
+
+    lead_unrec_min = (ts.iloc[0] - x_start_dt).total_seconds() / 60.0 if is_full_day else 0.0
+    trail_start_dt = ts.iloc[-1] + pd.Timedelta(seconds=60)
+    trail_unrec_min = (x_end_dt - trail_start_dt).total_seconds() / 60.0 if is_full_day else 0.0
+
+    if is_full_day and lead_unrec_min >= 15.0:
+        ax_gantt.axvspan(x_start_dt, ts.iloc[0], color="#e5e7eb", alpha=0.58, zorder=1)
+        if lead_unrec_min >= 45.0:
+            lead_lbl = (
+                f"Indoor Session\n(Auto-Trimmed)\n00:00–{ts.iloc[0].strftime('%H:%M')}"
+                if (regime.detected and regime.applied_filter)
+                else f"No Data / Power Off\n00:00–{ts.iloc[0].strftime('%H:%M')}"
+            )
+            ax_gantt.text(
+                0.5 * (x_lo_num + mdates.date2num(ts.iloc[0])),
+                0.5 * (n_lanes - 1),
+                lead_lbl,
+                ha="center",
+                va="center",
+                rotation=0 if lead_unrec_min >= 165.0 else 90,
+                fontsize=7.3 if lead_unrec_min < 165.0 else 7.6,
+                fontweight="bold",
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.75),
+                zorder=5,
+            )
+
+    if is_full_day and trail_unrec_min >= 15.0:
+        ax_gantt.axvspan(trail_start_dt, x_end_dt, color="#e5e7eb", alpha=0.58, zorder=1)
+        if trail_unrec_min >= 45.0:
+            ax_gantt.text(
+                0.5 * (mdates.date2num(trail_start_dt) + x_hi_num),
+                0.5 * (n_lanes - 1),
+                f"No Data / Power Off\n{ts.iloc[-1].strftime('%H:%M')}–24:00",
+                ha="center",
+                va="center",
+                rotation=0 if trail_unrec_min >= 165.0 else 90,
+                fontsize=7.3 if trail_unrec_min < 165.0 else 7.6,
+                fontweight="bold",
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.75),
+                zorder=5,
+            )
 
     if regime.detected and not regime.applied_filter and regime.start_ts > ts.iloc[0]:
         ax_gantt.axvspan(ts.iloc[0], regime.start_ts, color="#bdc3c7", alpha=0.22, zorder=1)
@@ -483,8 +556,16 @@ def plot_executive_summary(
                 zorder=7,
             )
 
-    cat_to_lane = {spec[1]: (y_positions[i], spec[2], spec[3]) for i, spec in enumerate(lane_specs) if i >= 2}
-    longest_by_cat: Dict[str, RejectedCluster] = {}
+    cat_to_lane: Dict[str, Tuple[int, str, float]] = {
+        spec[1]: (y_positions[i], spec[2], spec[3]) for i, spec in enumerate(lane_specs) if i >= 2
+    }
+    water_y, water_col, water_h = cat_to_lane["WATER_LANE"]
+    cat_to_lane["Broadband Water Spray / Fountain / Hose"] = (water_y, water_col, water_h)
+    cat_to_lane["Water: Overflow Basin (16k Steady)"] = (water_y, "#0097a7", water_h)
+    cat_to_lane["Water: Hose Carport Wash (12.5–16k Var)"] = (water_y, "#0284c7", water_h)
+    cat_to_lane["Water: Brief Rain (1k–16k Flat + RH)"] = (water_y, "#2563eb", water_h)
+
+    longest_by_lane: Dict[int, Tuple[RejectedCluster, str]] = {}
     labeled_ids: set = set()
     for cl in rejected_merged:
         if cl.category not in cat_to_lane:
@@ -503,8 +584,8 @@ def plot_executive_summary(
             alpha=0.78,
             zorder=3,
         )
-        if cl.category not in longest_by_cat or cl.minutes > longest_by_cat[cl.category].minutes:
-            longest_by_cat[cl.category] = cl
+        if y_l not in longest_by_lane or cl.minutes > longest_by_lane[y_l][0].minutes:
+            longest_by_lane[y_l] = (cl, col)
         if (t1 - t0) >= 0.14 * span_num and cl.minutes >= 15:
             xm = 0.5 * (t0 + t1)
             ax_gantt.text(
@@ -520,10 +601,9 @@ def plot_executive_summary(
             )
             labeled_ids.add(id(cl))
 
-    for cat, cl in longest_by_cat.items():
+    for y_l, (cl, col) in longest_by_lane.items():
         if cl.minutes < 10 or id(cl) in labeled_ids:
             continue
-        y_l, col, _ = cat_to_lane[cat]
         t0 = mdates.date2num(cl.start_ts)
         t1 = mdates.date2num(cl.end_ts + pd.Timedelta(seconds=60))
         xm = min(max(0.5 * (t0 + t1), x_lo_num + 0.08 * span_num), x_hi_num - 0.08 * span_num)
@@ -555,12 +635,16 @@ def plot_executive_summary(
         color="#1a252f",
         pad=10,
     )
-    format_hourly_xaxis(ax_gantt, ts)
+    format_hourly_xaxis(ax_gantt, ts, full_day_axis=full_day_axis)
     ax_gantt.spines["top"].set_visible(False)
     ax_gantt.spines["right"].set_visible(False)
 
     # --- (c) Simplified 0 dB-Referenced Positive Trend (5-min Rolling Median) ---
     ax_trend = fig.add_subplot(gs[1], sharex=ax_gantt)
+    if is_full_day and lead_unrec_min >= 15.0:
+        ax_trend.axvspan(x_start_dt, ts.iloc[0], color="#e5e7eb", alpha=0.58, zorder=0)
+    if is_full_day and trail_unrec_min >= 15.0:
+        ax_trend.axvspan(trail_start_dt, x_end_dt, color="#e5e7eb", alpha=0.58, zorder=0)
     roll_win = min(5, max(1, len(df_win)))
     delta_4k_pos = np.maximum(l90_mat[:, 18] - quiet_vec[18], 0.0)
     delta_4k_smooth = pd.Series(delta_4k_pos).rolling(roll_win, center=True, min_periods=1).median().to_numpy()
@@ -568,10 +652,46 @@ def plot_executive_summary(
     hump_smooth = pd.Series(hump_pos).rolling(roll_win, center=True, min_periods=1).median().to_numpy()
     alert_mask = df_win["hf_alert"].to_numpy(dtype=bool)
 
+    # Break background trend lines across power-off gaps (> 5 min) and shade wide gaps (>= 20 min)
+    ts_exec_num = mdates.date2num(ts)
+    exec_gaps: List[Tuple[float, float]] = []
+    trend_x_list: List[float] = []
+    trend_d4k_list: List[float] = []
+    trend_hump_list: List[float] = []
+    for i in range(len(ts_exec_num)):
+        trend_x_list.append(ts_exec_num[i])
+        trend_d4k_list.append(float(delta_4k_smooth[i]))
+        trend_hump_list.append(float(hump_smooth[i]))
+        if i + 1 < len(ts_exec_num) and (ts_exec_num[i + 1] - ts_exec_num[i]) > (5.0 / 1440.0):
+            g0 = ts_exec_num[i] + (0.5 / 1440.0)
+            g1 = ts_exec_num[i + 1] - (0.5 / 1440.0)
+            if g1 > g0:
+                exec_gaps.append((g0, g1))
+            trend_x_list.append(0.5 * (ts_exec_num[i] + ts_exec_num[i + 1]))
+            trend_d4k_list.append(np.nan)
+            trend_hump_list.append(np.nan)
+
+    for g0, g1 in exec_gaps:
+        ax_trend.axvspan(g0, g1, color="#e5e7eb", alpha=0.65, zorder=0)
+        if int(round((g1 - g0) * 1440.0)) >= 20:
+            ax_gantt.axvspan(g0, g1, color="#e5e7eb", alpha=0.55, zorder=1)
+            ax_gantt.text(
+                0.5 * (g0 + g1),
+                0.5 * (n_lanes - 1),
+                f"Power Off\n({int(round((g1 - g0) * 1440.0))}m)",
+                ha="center",
+                va="center",
+                fontsize=7.2,
+                fontweight="bold",
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.20", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.7),
+                zorder=5,
+            )
+
     # Full background curves rendered in calm muted slate so rejected ambient noise never steals focus
     ax_trend.plot(
-        ts,
-        delta_4k_smooth,
+        np.asarray(trend_x_list, dtype=float),
+        np.asarray(trend_d4k_list, dtype=float),
         color="#94a3b8",
         linewidth=1.35,
         alpha=0.58,
@@ -579,8 +699,8 @@ def plot_executive_summary(
         zorder=2,
     )
     ax_trend.plot(
-        ts,
-        hump_smooth,
+        np.asarray(trend_x_list, dtype=float),
+        np.asarray(trend_hump_list, dtype=float),
         color="#94a3b8",
         linestyle=":",
         linewidth=1.15,
@@ -723,7 +843,7 @@ def plot_executive_summary(
         fontsize=7.8,
         columnspacing=1.0,
     )
-    format_hourly_xaxis(ax_trend, ts)
+    format_hourly_xaxis(ax_trend, ts, full_day_axis=full_day_axis)
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=190)
@@ -744,6 +864,7 @@ def plot_evidence_spectrogram(
     cal_db_ref: float = 0.0,
     has_valid_floor: bool = True,
     regime: Optional[OutdoorRegimeInfo] = None,
+    full_day_axis: bool = True,
 ) -> None:
     """Render clean Technical Deep-Dive PNG:
     Panel 1: L90 Spectrogram (fixed gain-aware contrast + 2-5 kHz target band box)
@@ -787,28 +908,70 @@ def plot_evidence_spectrogram(
         if l90_vmax <= l90_vmin + 5.0:
             l90_vmax = l90_vmin + 20.0
 
+    # Build gap-aware pcolormesh edges (inserting NaN columns whenever dt > 5 min so
+    # power-off/battery-sleep gaps show cleanly as blank gray bands instead of smeared colors)
+    half_min_days = 0.5 / 1440.0
+    gap_threshold_days = 5.0 / 1440.0
+    x_edges_list: List[float] = []
+    l90_cols: List[np.ndarray] = []
+    delta_cols: List[np.ndarray] = []
+    gap_spans: List[Tuple[float, float]] = []
+
     if len(ts_num) == 1:
-        x_mesh = np.array([ts_num[0] - (0.5 / 1440.0), ts_num[0] + (0.5 / 1440.0)], dtype=float)
-        y_mesh = np.arange(n_bands + 1, dtype=float) - 0.5
-        mesh_shading = "flat"
+        x_edges_list = [ts_num[0] - half_min_days, ts_num[0] + half_min_days]
+        l90_cols.append(l90_mat[0])
+        delta_cols.append(delta_mat[0])
     else:
-        x_mesh = ts_num
-        y_mesh = np.arange(n_bands)
-        mesh_shading = "nearest"
+        x_edges_list.append(ts_num[0] - half_min_days)
+        for i in range(len(ts_num)):
+            l90_cols.append(l90_mat[i])
+            delta_cols.append(delta_mat[i])
+            if i + 1 < len(ts_num):
+                dt_days = ts_num[i + 1] - ts_num[i]
+                if dt_days > gap_threshold_days:
+                    g0 = ts_num[i] + half_min_days
+                    g1 = ts_num[i + 1] - half_min_days
+                    if g1 > g0:
+                        x_edges_list.append(g0)
+                        l90_cols.append(np.full(n_bands, np.nan, dtype=float))
+                        delta_cols.append(np.full(n_bands, np.nan, dtype=float))
+                        x_edges_list.append(g1)
+                        gap_spans.append((g0, g1))
+                    else:
+                        x_edges_list.append(0.5 * (ts_num[i] + ts_num[i + 1]))
+                else:
+                    x_edges_list.append(0.5 * (ts_num[i] + ts_num[i + 1]))
+            else:
+                x_edges_list.append(ts_num[i] + half_min_days)
+
+    x_mesh = np.asarray(x_edges_list, dtype=float)
+    y_mesh = np.arange(n_bands + 1, dtype=float) - 0.5
+    l90_plot = np.column_stack(l90_cols)
+    delta_plot = np.column_stack(delta_cols)
+    mesh_shading = "flat"
+
+    cmap_l90 = plt.get_cmap("magma").copy()
+    cmap_l90.set_bad(color="#e5e7eb")
+    cmap_delta = plt.get_cmap("RdBu_r").copy()
+    cmap_delta.set_bad(color="#e5e7eb")
 
     date_str = ts.iloc[0].strftime("%Y-%m-%d")
     t_range = f"{ts.iloc[0].strftime('%H:%M')} to {ts.iloc[-1].strftime('%H:%M')}"
     tz_info = ts.dt.tz
     tz_lbl = str(tz_info) if tz_info is not None else "Local"
+    x_start_dt, x_end_dt, is_full_day = compute_xaxis_bounds(ts, full_day_axis=full_day_axis)
+    x_lo_num = mdates.date2num(x_start_dt)
+    x_hi_num = mdates.date2num(x_end_dt)
 
     # --- Panel 1: 1/3-Octave L90 Spectrogram ---
     ax0 = axes[0]
+    ax0.set_facecolor("#e5e7eb")
     im0 = ax0.pcolormesh(
         x_mesh,
         y_mesh,
-        l90_mat.T,
+        l90_plot,
         shading=mesh_shading,
-        cmap="magma",
+        cmap=cmap_l90,
         vmin=l90_vmin,
         vmax=l90_vmax,
     )
@@ -824,14 +987,15 @@ def plot_evidence_spectrogram(
     cb0 = fig.colorbar(im0, ax=ax0, pad=0.01)
     cb0.set_label(f"L90 ({unit_lbl})")
 
-    # --- Panel 2: Delta L90 vs Quiet Baseline (vmin=-5, vmax=+12 dB) + top hf_alert strip ---
+    # --- Panel 2: Delta L90 vs Quiet Baseline (vmin=-5, vmax=+12 dB) + top hf_alert / AC strip ---
     ax1 = axes[1]
+    ax1.set_facecolor("#e5e7eb")
     im1 = ax1.pcolormesh(
         x_mesh,
         y_mesh,
-        delta_mat.T,
+        delta_plot,
         shading=mesh_shading,
-        cmap="RdBu_r",
+        cmap=cmap_delta,
         vmin=-5.0,
         vmax=12.0,
     )
@@ -841,12 +1005,76 @@ def plot_evidence_spectrogram(
     ax1.axhline(n_bands - 0.5, color="#2c3e50", linewidth=0.9)
     ax1.set_ylabel("1/3-Octave (Hz)", fontweight="bold")
     ax1.set_title(
-        f"Delta L90 vs Quiet Baseline ({quiet_label}) — Positive = Louder (dB)  |  Top Strip = hf_alert (Red=Clean, Orange=Water-Masked)",
+        f"Delta L90 vs Quiet Baseline ({quiet_label}) — Positive = Louder (dB)  |  Top Strip: Red=Clean, Orange=WM, Purple=Hallway A/C (Rej)",
         fontweight="bold",
-        fontsize=10.6,
+        fontsize=10.3,
     )
     cb1 = fig.colorbar(im1, ax=ax1, pad=0.01)
     cb1.set_label("Delta L90 (dB)")
+
+    for g0, g1 in gap_spans:
+        gap_mins = int(round((g1 - g0) * 1440.0))
+        if gap_mins >= 20:
+            gx = 0.5 * (g0 + g1)
+            for ax in (ax0, ax1):
+                ax.text(
+                    gx,
+                    12.0,
+                    f"No Data / Power Off\n({gap_mins} min)",
+                    ha="center",
+                    va="center",
+                    rotation=90,
+                    fontsize=7.6,
+                    fontweight="bold",
+                    color="#475569",
+                    bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.7),
+                    zorder=6,
+                )
+
+    lead_unrec_min = (ts.iloc[0] - x_start_dt).total_seconds() / 60.0 if is_full_day else 0.0
+    trail_start_dt = ts.iloc[-1] + pd.Timedelta(seconds=60)
+    trail_unrec_min = (x_end_dt - trail_start_dt).total_seconds() / 60.0 if is_full_day else 0.0
+
+    if is_full_day and lead_unrec_min >= 30.0:
+        gx_lead = 0.5 * (x_lo_num + mdates.date2num(ts.iloc[0]))
+        lead_txt = (
+            f"Indoor / Trimmed\n(00:00–{ts.iloc[0].strftime('%H:%M')})"
+            if (regime is not None and regime.detected and regime.applied_filter)
+            else f"No Data / Power Off\n(00:00–{ts.iloc[0].strftime('%H:%M')})"
+        )
+        rot_lead = 0 if lead_unrec_min >= 165.0 else 90
+        for ax in (ax0, ax1):
+            ax.text(
+                gx_lead,
+                7.2,
+                lead_txt,
+                ha="center",
+                va="center",
+                rotation=rot_lead,
+                fontsize=7.6,
+                fontweight="bold",
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.75),
+                zorder=6,
+            )
+
+    if is_full_day and trail_unrec_min >= 30.0:
+        gx_trail = 0.5 * (mdates.date2num(trail_start_dt) + x_hi_num)
+        rot_trail = 0 if trail_unrec_min >= 165.0 else 90
+        for ax in (ax0, ax1):
+            ax.text(
+                gx_trail,
+                7.2,
+                f"No Data / Power Off\n({ts.iloc[-1].strftime('%H:%M')}–24:00)",
+                ha="center",
+                va="center",
+                rotation=rot_trail,
+                fontsize=7.6,
+                fontweight="bold",
+                color="#475569",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", alpha=0.92, lw=0.75),
+                zorder=6,
+            )
 
     for ax in (ax0, ax1):
         ax.axhline(14.5, color="#00e5ff", linestyle="--", linewidth=1.2, alpha=0.92, zorder=4)
@@ -880,14 +1108,29 @@ def plot_evidence_spectrogram(
             zorder=6,
         )
 
+    min_w = max(2.5 / 1440.0, (ts_num[-1] - ts_num[0]) * 0.0025) if len(ts_num) > 1 else (1.0 / 1440.0)
+    if "hallway_inverter_ac" in df.columns:
+        ac_idx = np.where(df["hallway_inverter_ac"].to_numpy(dtype=bool) & (~df["hf_alert"].to_numpy(dtype=bool)))[0]
+        if len(ac_idx) > 0:
+            ac_segs: List[List[int]] = [[int(ac_idx[0])]]
+            for k_ac in ac_idx[1:]:
+                if (ts_num[k_ac] - ts_num[ac_segs[-1][-1]]) <= (2.1 / 1440.0):
+                    ac_segs[-1].append(int(k_ac))
+                else:
+                    ac_segs.append([int(k_ac)])
+            for seg in ac_segs:
+                t0_ac = ts_num[seg[0]]
+                t1_ac = ts_num[seg[-1]] + (1.0 / 1440.0)
+                w_ac = max(t1_ac - t0_ac, min_w)
+                ax1.barh(top_strip_y, w_ac, left=t0_ac, height=0.72, color="#6c5ce7", edgecolor="none", alpha=0.80, zorder=3)
+
     alert_idx = np.where(df["hf_alert"].to_numpy(dtype=bool))[0]
     modes_col = df["detect_mode"].to_numpy() if "detect_mode" in df.columns else np.full(len(df), "clean")
     if len(alert_idx) > 0:
-        min_w = max(2.5 / 1440.0, (ts_num[-1] - ts_num[0]) * 0.0025) if len(ts_num) > 1 else (1.0 / 1440.0)
         for i_a in alert_idx:
             t_a = ts_num[i_a]
             c_tick = "#e67e22" if modes_col[i_a] == "water_masked" else "#c0392b"
-            ax1.barh(top_strip_y, min_w, left=t_a, height=0.85, color=c_tick, edgecolor="none", alpha=0.95, zorder=4)
+            ax1.barh(top_strip_y, min_w, left=t_a, height=0.85, color=c_tick, edgecolor="none", alpha=0.95, zorder=5)
 
     for ep in episodes:
         t0, t1 = mdates.date2num(ep.start_ts), mdates.date2num(ep.end_ts)
@@ -908,8 +1151,8 @@ def plot_evidence_spectrogram(
         placed = layout_non_overlapping_callouts(
             ep_centers,
             ep_labels,
-            ts_num[0],
-            ts_num[-1],
+            x_lo_num,
+            x_hi_num,
             max_tiers=3,
             char_frac=0.0070,
             pad_frac=0.025,
@@ -954,13 +1197,45 @@ def plot_evidence_spectrogram(
     # --- Panel 3 (Phase 5 only): SHTC3 Ambient Temperature, Dew Point & Relative Humidity ---
     if has_env:
         ax2 = axes[2]
-        ax2.plot(ts, temp_v, color="#d95f02", linewidth=1.5, label="Ambient Temp (°C)")
-        ax2.plot(ts, dew_v, color="#7570b3", linestyle="--", linewidth=1.2, label="Dew Point (°C)")
+        # Insert NaN breakpoints across power-off gaps (> 5 min) so lines do not connect across missing data
+        if gap_spans:
+            env_t_list: List[float] = []
+            env_temp_list: List[float] = []
+            env_dew_list: List[float] = []
+            env_rh_list: List[float] = []
+            for i in range(len(ts_num)):
+                env_t_list.append(ts_num[i])
+                env_temp_list.append(float(temp_v[i]))
+                env_dew_list.append(float(dew_v[i]))
+                env_rh_list.append(float(rh_v[i]))
+                if i + 1 < len(ts_num) and (ts_num[i + 1] - ts_num[i]) > gap_threshold_days:
+                    env_t_list.append(0.5 * (ts_num[i] + ts_num[i + 1]))
+                    env_temp_list.append(np.nan)
+                    env_dew_list.append(np.nan)
+                    env_rh_list.append(np.nan)
+            env_x = np.asarray(env_t_list, dtype=float)
+            env_temp_p = np.asarray(env_temp_list, dtype=float)
+            env_dew_p = np.asarray(env_dew_list, dtype=float)
+            env_rh_p = np.asarray(env_rh_list, dtype=float)
+        else:
+            env_x = ts_num
+            env_temp_p = temp_v
+            env_dew_p = dew_v
+            env_rh_p = rh_v
+
+        ax2.plot(env_x, env_temp_p, color="#d95f02", linewidth=1.5, label="Ambient Temp (°C)")
+        ax2.plot(env_x, env_dew_p, color="#7570b3", linestyle="--", linewidth=1.2, label="Dew Point (°C)")
+        if is_full_day and lead_unrec_min >= 15.0:
+            ax2.axvspan(x_start_dt, ts.iloc[0], color="#e5e7eb", alpha=0.70, zorder=1)
+        if is_full_day and trail_unrec_min >= 15.0:
+            ax2.axvspan(trail_start_dt, x_end_dt, color="#e5e7eb", alpha=0.70, zorder=1)
+        for g0, g1 in gap_spans:
+            ax2.axvspan(g0, g1, color="#e5e7eb", alpha=0.70, zorder=1)
         ax2.set_ylabel("Temp / Dew (°C)", fontweight="bold")
         ax2.grid(True, linestyle=":", alpha=0.35)
 
         ax2_r = ax2.twinx()
-        ax2_r.plot(ts, rh_v, color="#1b9e77", linewidth=1.4, alpha=0.92, label="Relative Humidity (%)")
+        ax2_r.plot(env_x, env_rh_p, color="#1b9e77", linewidth=1.4, alpha=0.92, label="Relative Humidity (%)")
         ax2_r.axhline(85.0, color="#1b9e77", linestyle=":", linewidth=1.0, alpha=0.85, label="High RH Warn (85%)")
         ax2_r.set_ylim(0, 105)
         ax2_r.set_ylabel("RH (%)", color="#1b9e77", fontweight="bold")
@@ -1006,7 +1281,7 @@ def plot_evidence_spectrogram(
         ax_bottom = ax1
 
     ax_bottom.set_xlabel(f"Local Time ({tz_lbl})", fontweight="bold")
-    format_hourly_xaxis(ax_bottom, ts)
+    format_hourly_xaxis(ax_bottom, ts, full_day_axis=full_day_axis)
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_png, dpi=190)
@@ -1236,6 +1511,11 @@ def main() -> int:
         action="store_true",
         help="Keep leading indoor segment in charts/report instead of auto-trimming (baseline still stays outdoor-only)",
     )
+    parser.add_argument(
+        "--zoom-data",
+        action="store_true",
+        help="Zoom X-axis tightly to recorded rows instead of the default fixed 00:00–24:00 full-day axis",
+    )
     args = parser.parse_args()
 
     df = pd.read_csv(args.csv_path)
@@ -1405,6 +1685,8 @@ def main() -> int:
     md_path = out_dir / f"{date_str}_evidence_report.md"
     ep_csv_path = out_dir / f"{date_str}_hf_episodes.csv"
 
+    full_day_axis = (args.start is None) and (args.end is None) and (not args.zoom_data)
+
     plot_executive_summary(
         df_win,
         df,
@@ -1419,6 +1701,7 @@ def main() -> int:
         evening_cutoff=args.evening_check,
         rejected_raw=rejected_raw,
         masking=masking,
+        full_day_axis=full_day_axis,
     )
 
     plot_evidence_spectrogram(
@@ -1435,6 +1718,7 @@ def main() -> int:
         cal_db_ref=win_cal_ref,
         has_valid_floor=has_valid_floor,
         regime=regime,
+        full_day_axis=full_day_axis,
     )
 
     ep_rows = [

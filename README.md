@@ -35,11 +35,16 @@ flowchart LR
   subgraph C0["Core 0: Display, Storage & Power"]
     RLCD["ST7305 400x300 RLCD<br/>Live 1s + 1m L90 + Alert Banner"]
     SD["SD_MMC 75-Col Daily CSV<br/>(/logs/YYYY-MM-DD.csv)"]
-    NET["Wi-Fi NTP Auto-Sleep (W:SLP)<br/>or Async HTTPS Ingest"]
+    NET["Wi-Fi NTP Auto-Sleep (W:SLP)<br/>+ Incremental Batch CSV Sync"]
+  end
+
+  subgraph CLOUD["Self-Hosted Cloud & Web Viewer (Phase 6)"]
+    WEB["PHP Batch API + HTML5 Canvas<br/>(upload.php / logs.php / index.html)"]
   end
 
   subgraph PY["Offline Evidence Analyzer (Python)"]
-    CLF["tools/acoustic_classifier.py<br/>SSoT Core + Placement QA"]
+    SYNC["tools/sync_logs.py<br/>Incremental Pull & Backfill"]
+    CLF["tools/acoustic_classifier.py<br/>SSoT Core + A/C Gate + Placement QA"]
     REP["tools/analyze_noise_log.py<br/>Dual-Output PNGs + MD + CSV"]
   end
 
@@ -48,20 +53,22 @@ flowchart LR
   MIC -.-> WIPE
   FFT & AWT & DET --> RLCD & SD & NET
   ENV --> RLCD & SD
-  SD --> CLF --> REP
+  SD <--> NET --> WEB --> SYNC --> CLF --> REP
+  SD -.-> CLF
 ```
 
 ---
 
-## Key Features (Phase 5 / `v0.5.2`)
+## Key Features (Phase 5–6 / `v0.5.2` + Batch Cloud Sync)
 - **Privacy-by-Design (Zero Raw Audio Retention):** Raw PCM DMA and hop buffers live strictly in RAM and are zero-wiped (`memset(..., 0, ...)`) immediately after DSP/FFT processing. Audio is never saved or streamed.
 - **48 kHz Precision Acoustic Front-End:** `ES7210` dual-mic ADC in 4-slot TDM Master RX at `48,000 Hz` (`MCLK = 12.288 MHz`, `0 ppm` divider error on `PLL_F160M`), fixed manual PGA gain (`+33.0 dB` via `ES7210_MIC_GAIN_DB` / `REG 0x43..0x46 = 0x1B`), AGC and automute disabled.
 - **Real-Time Core 1 DSP (`esp-dsp` + Time-Domain IEC 61672-1):**
   - `4096`-pt Hann-windowed FFT (`hop = 3000`, `16 frames/s`, $\Delta f = 11.71875\text{ Hz}$) into **26 IEC 61260 1/3-octave bands (`63 Hz – 20 kHz`)** with boot Parseval self-test (`1k`, `4k`, `16k`).
   - Time-domain 4-biquad DF2T **A-weighting** filter (`float32` hardware FPU, $\le \pm 0.0054\text{ dB}$ from `20 Hz – 20 kHz`), **Fast (`125 ms`)** & **Slow (`1000 ms`)** time-weighted detectors (`laeq`, `la90`, `laf_max`, `las_max`), plus `overload` & `underrange` flags.
 - **Dual-Path Twin-Peak Gas Burner Detector (`hf_alert`, `v0.5.2` SSoT):** Detects persistent `2 kHz – 5 kHz` Twin-Peak (`2k + 4k` with `2.5k` dip and `5k` roll-off) emissions via **Path A (`clean`)** OR **Path B (`water_masked`, `hf_ref_ex <= 7.0 dB`)** with `3`-minute persistence (`1`-minute grace dip), recovering water-masked burners while achieving `0` false alarms on `8 kHz` crickets, `16–20 kHz` ultrasonic/Inverter PWM carriers, standalone overflow basins, and late-night A/C.
-- **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP, waking once every `24 h` to re-sync.
-- **Low-Battery SD Protection & Environmental Guard:** `SHTC3` (`0x70`) non-blocking ambient temperature/humidity telemetry (`temp_c`, `rh_pct`, NVS `CAL TEMP`), `KEY` (`GPIO 18`) live ground-truth `marker`, schema-safe 75-column daily CSV (`_p5.csv` with `cal_db`), and Deep Sleep protection when battery $\le 3350\text{ mV}$ for `3` consecutive minutes.
+- **Incremental HTTPS Batch CSV Cloud Sync & Web Dashboard (`Phase 6`):** Wakes Wi-Fi briefly from `W:SLP` on a battery-aware schedule (`15 min` when charging / `2 h` on battery, or on demand via `KEY` 1.5s hold / Serial `SYNC`), appends only new line-aligned `12 KB` PSRAM chunks via `X-Byte-Offset` (with automatic `409` offset self-heal & transient retry) to a self-hosted PHP 8 + HTML5 Canvas spectrogram dashboard (`web/`), then returns straight to `W:SLP` (`WIFI_OFF`). Zero raw audio leaves the device.
+- **NTP-Only Wi-Fi Auto-Sleep (`W:SLP`):** When `WIFI_SSID` is set and `INGEST_URL` is empty, Wi-Fi automatically powers off (`WiFi.mode(WIFI_OFF)`) as soon as `PCF85063` is synced from SNTP (and after each scheduled Batch CSV sync if enabled), waking every `24 h` for NTP re-sync.
+- **Low-Battery SD Protection & Environmental Guard:** `SHTC3` (`0x70`) non-blocking ambient temperature/humidity telemetry (`temp_c`, `rh_pct`, NVS `CAL TEMP`), `KEY` (`GPIO 18`) short-tap `*MARK*` & 1.5s-hold `SYNC NOW`, schema-safe 75-column daily CSV (`_p5.csv` with `cal_db`), and Deep Sleep protection when battery $\le 3350\text{ mV}$ for `3` consecutive minutes.
 
 ---
 
@@ -74,7 +81,7 @@ flowchart LR
 | `NTP` / `RTC` / `SYS` | Active clock confidence: synced from SNTP (`NTP`), `PCF85063` RTC (`RTC`), or build-time fallback (`SYS`). |
 | `W:-XXdB` / `W:SLP` / `W:OFF` / `W:...` | Wi-Fi state: connected with RSSI (`W:-73dB`), sleeping between 24h NTP syncs (`W:SLP`), disabled (`W:OFF`), or connecting/backing off (`W:...`). |
 | `SD:OK` / `SD:ERR` | MicroSD mount state. |
-| `B:XX% H:... XX.XC XX%` | Battery `%` (`3000..4120 mV`), HTTP queue state (`OFF`/`IDLE`/`OK`/`ERR`), and calibrated `SHTC3` Temp/RH (`!` flagged if `RH >= 85%`; falls back to `BAT:XX% HTTP:...` if sensor absent). |
+| `B:XX% H:... XX.XC XX%` | Battery `%` (`3000..4120 mV`), Sync/HTTP state (`OFF`/`IDLE`/`OK`/`ERR`/`SYNC`), and calibrated `SHTC3` Temp/RH (`!` flagged if `RH >= 85%`; falls back to `BAT:XX% HTTP:...` if sensor absent). |
 
 ### Broadband & Alert Cards
 - **Left Card (`LIVE 1s`):** Shows `1s LAeq (dBA)` when calibrated (`LIVE 1s LAeq (dBA)`) or broadband `dBFS` when uncalibrated (`LIVE 1s LEQ (dBFS)`), plus `LAFmax`/`LZ` (calibrated) or `A-wt`/`Pk` (uncalibrated), `1m` running averages (`1m Avg: Warmup XX/60s` during the first minute), and an inverted **`OVL`** badge if ADC clipping occurs.
@@ -82,7 +89,7 @@ flowchart LR
 
 ### 26-Band Spectrum Graph (`63 Hz – 20 kHz`)
 - `G:+33dB`: Configured fixed `ES7210` mic PGA gain (`ES7210_MIC_GAIN_DB`).
-- `*MARK*` (inverted black pill) / `M:OFF`: Live ground-truth `marker` state toggled by the onboard `KEY` button (`GPIO 18`). A press during any 1-minute window latches `marker=1` for that minute's CSV/JSON record even if toggled back off before the minute rolls over.
+- `*MARK*` (inverted black pill) / `M:OFF`: Live ground-truth `marker` state toggled by a **short tap** (`< 1.5 s`) on the onboard `KEY` button (`GPIO 18`). A press during any 1-minute window latches `marker=1` for that minute's CSV/JSON record even if toggled back off before the minute rolls over. **Long-pressing `KEY` for `>= 1.5 s`** triggers an immediate on-demand Batch CSV cloud sync (`H:SYNC`) without toggling `*MARK*`.
 - **Bars & Overlay (`Bar=L90 Box=1s --=Floor`):**
   - **Solid black bars:** Completed 1-minute `1/3`-octave $L_{90}$ (or live `1s` bars during the first 60-second warmup).
   - **Hollow outline box above bar:** Live `1s` level exceeding `1m L90`.
@@ -101,13 +108,14 @@ flowchart LR
 
 ## Power, `secrets.h` Modes & Low-Battery Protection
 
-Copy [secrets.example.h](secrets.example.h) to `secrets.h` (gitignored) and choose one of three operating profiles:
+Copy [secrets.example.h](secrets.example.h) to `secrets.h` (gitignored) and choose one of four operating profiles:
 
-| Mode | `WIFI_SSID` | `INGEST_URL` | Wi-Fi Behavior |
-| :--- | :---: | :---: | :--- |
-| **1. Pure Offline** | `""` | `""` | Wi-Fi disabled (`W:OFF`). Uses `PCF85063` RTC + MicroSD + RLCD only. |
-| **2. NTP-Only Auto-Sleep** *(Recommended for field battery use)* | `"YourSSID"` | `""` | Connects at boot, updates `PCF85063` via SNTP, then calls `WiFi.mode(WIFI_OFF)` (`W:SLP`) with zero HTTP PSRAM queue allocation (`~26 mV/hr` field drain). Wakes once every `24 h` to re-sync NTP. Radio also powers off during retry backoff. |
-| **3. Live HTTP/HTTPS Ingest** | `"YourSSID"` | `"https://..."` | Keeps Wi-Fi active (`W:-XXdB`) and flushes the 16-slot PSRAM ring buffer asynchronously via dedicated Core 0 `HttpPostTask` (`WiFiClientSecure` for `https://`, Bearer auth if `INGEST_AUTH_TOKEN` is set, drops permanent `4xx`). |
+| Mode | `WIFI_SSID` | `INGEST_URL` | `BATCH_SYNC_URL` | Wi-Fi Behavior |
+| :--- | :---: | :---: | :---: | :--- |
+| **1. Pure Offline** | `""` | `""` | `""` | Wi-Fi disabled (`W:OFF`). Uses `PCF85063` RTC + MicroSD + RLCD only. |
+| **2. NTP-Only Auto-Sleep** | `"YourSSID"` | `""` | `""` | Connects at boot, updates `PCF85063` via SNTP, then powers off (`W:SLP`, `~26 mV/hr` field drain). Wakes once every `24 h` to re-sync NTP. |
+| **3. Scheduled Batch CSV Cloud Sync** *(Recommended for daily cloud backup)* | `"YourSSID"` | `""` | `"https://.../api/upload.php"` | Keeps battery-friendly `W:SLP` between syncs. Wakes Wi-Fi every **`15 min`** when USB/charging (`vbat_mv >= 4120 mV`) or every **`2 h`** on battery (plus on boot after NTP, `KEY` 1.5s hold, or Serial `SYNC`), uploads only new CSV bytes in `12 KB` line-aligned chunks (`H:SYNC`), then turns Wi-Fi back off (`W:SLP`). |
+| **4. Live HTTP/HTTPS Ingest** | `"YourSSID"` | `"https://..."` | *(optional)* | Keeps Wi-Fi active (`W:-XXdB`) and flushes the 16-slot PSRAM ring buffer asynchronously via dedicated Core 0 `HttpPostTask` (`WiFiClientSecure` for `https://`, Bearer auth if `INGEST_AUTH_TOKEN` is set, drops permanent `4xx`). |
 
 ### Low-Battery SD Card Integrity Guard
 - Reads `PIN_BAT_ADC` (`GPIO 4`) each minute.
@@ -119,19 +127,21 @@ Copy [secrets.example.h](secrets.example.h) to `secrets.h` (gitignored) and choo
 
 ---
 
-## Serial Calibration CLI (`115200 baud`)
+## Serial Calibration & Sync CLI (`115200 baud`)
 
-No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrator. Offsets persist in ESP32 NVS namespace `"cal"` while internal DSP buffers remain in raw `dBFS`.
+No reflashing is needed when calibrating with a 94 dB / 1 kHz IEC 60942 calibrator or triggering a manual cloud upload. Calibration offsets persist in ESP32 NVS namespace `"cal"` while internal DSP buffers remain in raw `dBFS`.
 
 | Command | Description |
 | :--- | :--- |
-| `CAL HELP` | Print supported calibration commands. |
+| `CAL HELP` | Print supported calibration & sync commands. |
 | `CAL STATUS` | Show current calibration status (`dBFS`/`dBSPL`), global offset, per-band trims, and live 1s readings. |
 | `CAL <ref_dBSPL>` | Calibrate global offset from the live 1 kHz (`1k` band) level (e.g. `CAL 94.0`). |
 | `CAL OFFSET <dB>` | Set global offset directly (`-20` to `+160` dB). |
 | `CAL BAND <idx\|label> <dB>` | Apply per-band trim by index `0..25` or label (e.g. `CAL BAND 8k -0.8`). |
 | `CAL TEMP <offset_c>` | Set NVS `SHTC3` PCB self-heating offset in °C (`-15.0` to `+15.0`, default `-4.0`). |
 | `CAL RESET` | Clear SPL offsets (`dBFS`, `0.0 dB`) and restore default `SHTC3` temperature offset. |
+| `SYNC` | Trigger an immediate non-blocking Batch CSV sync pass (`H:SYNC`, waking Wi-Fi from `W:SLP` if needed). |
+| `SYNC STATUS` | Print Batch Sync state, cumulative bytes uploaded, active cadence, failure streak, and Wi-Fi state. |
 
 ---
 
@@ -157,22 +167,32 @@ NoiseEventLogger/
 ├── TODO.md                 # IEC 61672 L1–L3 PTEC roadmap & outdoor enclosure backlog
 ├── requirements.txt        # Python packages for offline analyzer
 ├── tools/
-│   ├── acoustic_classifier.py  # ML-ready Dual-Path Twin-Peak Classification Core & Placement QA (SSoT)
-│   ├── analyze_noise_log.py    # Dual-Output executive/spectrogram PNG & evidence report generator
-│   └── ground_truth.json       # Multi-day labeled field ground truth for regression & future ML training
-├── NoiseEventLogger.ino    # Boot sequence, dual-core FreeRTOS orchestration
-├── config.h                # 48 kHz DSP constants, 26 bands, HF detector & battery thresholds
+│   ├── acoustic_classifier.py  # ML-ready Dual-Path Twin-Peak Core, A/C Gate, 3-Class Water & Placement QA
+│   ├── analyze_noise_log.py    # Dual-Output executive/spectrogram PNG (gap-aware) & evidence report generator
+│   ├── ground_truth.json       # 8-day labeled field ground truth (Schema v2.0) for regression & future ML
+│   └── sync_logs.py            # Phase 6: Zero-dependency PC incremental pull, --analyze hook & --push backfill
+├── web/                        # Phase 6: Self-hosted PHP 8 Batch Sync API & HTML5 Canvas Web Dashboard
+│   ├── .htaccess               # Blocks config.php & dotfiles; forwards Authorization header to PHP
+│   ├── config.example.php      # Copy to web/config.php (gitignored) with 64-hex API token
+│   ├── index.html              # Responsive dark/light dashboard (26-band L90/Delta spectrogram + SHTC3/VBAT)
+│   ├── api/
+│   │   ├── _common.php         # Auth (timing-safe), strict filename/device sanitization, CORS/JSON helpers
+│   │   ├── upload.php          # Incremental offset-verified chunked CSV receiver (409 self-heal, 400 line guard)
+│   │   └── logs.php            # Authenticated device/file list & byte-exact CSV download endpoint
+│   └── data/.htaccess          # Denies direct HTTP access to uploaded CSV data directory
+├── NoiseEventLogger.ino    # Boot sequence, dual-core FreeRTOS orchestration, KEY tap/hold handler
+├── config.h                # 48 kHz DSP constants, 26 bands, HF detector, battery & Batch Sync thresholds
 ├── board_pins.h            # Verified Waveshare ESP32-S3-RLCD-4.2 pinout
-├── secrets.example.h       # Copy to secrets.h with Wi-Fi / HTTP credentials (gitignored)
-├── calibration.h / .cpp    # NVS SPL & Temp calibration + non-blocking Serial CAL CLI
+├── secrets.example.h       # Copy to secrets.h with Wi-Fi / HTTP / Batch Sync credentials (gitignored)
+├── calibration.h / .cpp    # NVS SPL & Temp calibration + non-blocking Serial CAL / SYNC CLI
 ├── audio_capture.h / .cpp  # I2S TDM (48 kHz) + fixed-gain ES7210 driver
 ├── dsp_octave.h / .cpp     # esp-dsp 4096-pt FFT, 26 bands, IEC A-wt F/S, HF detector
 ├── env_sensor.h / .cpp     # Phase 5: SHTC3 (0x70) non-blocking T/RH + Magnus compensation
 ├── speaker_tone.h / .cpp   # Phase 5: Transient ES8311 startup & shutdown status chimes
 ├── rtc_time.h / .cpp       # PCF85063 driver + NTP sync (UTC+7 / ICT-7)
-├── storage_log.h / .cpp    # SD_MMC 1-bit 75-column daily CSV logger (_p5.csv schema guard)
-├── network_sync.h / .cpp   # Non-blocking Wi-Fi (NTP-only auto WIFI_OFF) & async HTTP/HTTPS worker
-└── display_ui.h / .cpp     # ST7305 400x300 26-band RLCD driver & live spectrum UI
+├── storage_log.h / .cpp    # SD_MMC 1-bit 75-col CSV logger (_p5.csv guard, s_sd_mutex, line-aligned chunk reader)
+├── network_sync.h / .cpp   # Non-blocking Wi-Fi (W:SLP), async HTTP ingest & Phase 6 Batch CSV Sync task
+└── display_ui.h / .cpp     # ST7305 400x300 26-band RLCD driver, live spectrum & H:SYNC status UI
 ```
 
 ---
@@ -189,9 +209,32 @@ NoiseEventLogger/
 
 ---
 
+## Cloud Sync & Self-Hosted Web Dashboard (`web/` + [tools/sync_logs.py](tools/sync_logs.py))
+
+No more pulling the MicroSD card out every day. Deploy the lightweight `web/` directory to any PHP 8+ shared host (zero database required):
+
+1. **Server Setup:** Copy `web/config.example.php` to `web/config.php` (gitignored), set a strong 64-character hex `api_token`, and upload `web/` to your HTTPS host (e.g. `https://example.com/noiselog/`). Direct access to `config.php` and `data/` is blocked by `.htaccess`.
+2. **Firmware Setup:** Set `BATCH_SYNC_URL` (`https://example.com/noiselog/api/upload.php`) and `BATCH_SYNC_TOKEN` in `secrets.h`.
+3. **PC Sync Setup:** Create a gitignored `.env` in the repo root with `NOISELOG_URL=https://example.com/noiselog` and `NOISELOG_TOKEN=<token>`, then pull new logs and auto-generate Dual-Output reports in one command:
+
+```powershell
+# Pull only new or grown CSV files into logs/
+.\.venv\Scripts\python.exe tools\sync_logs.py
+
+# Pull new/updated CSVs AND automatically run tools/analyze_noise_log.py on each updated day
+.\.venv\Scripts\python.exe tools\sync_logs.py --analyze
+
+# Backfill existing local SD CSVs up to the server (idempotent, chunked, offset-verified)
+.\.venv\Scripts\python.exe tools\sync_logs.py --push logs\2026-12-06.csv
+```
+
+The browser viewer (`web/index.html`) asks for your read token once (stored only in browser `localStorage`) and renders interactive 26-band `L90` / `Delta L90` spectrograms (`dBFS`/`dBSPL` aware, locked to a consistent `00:00–24:00` daily X-axis with an `Axis: 00:00–24:00 / Zoom Data` toggle), KPI cards, `hf_alert` markers, and `Temp / RH / VBAT` trend charts with hover tooltips.
+
+---
+
 ## Python Dual-Output Evidence Analyzer ([tools/analyze_noise_log.py](tools/analyze_noise_log.py))
 
-Powered by the decoupled ML-ready Classification Core ([tools/acoustic_classifier.py](tools/acoustic_classifier.py)) and backed by the 5-day labeled ground-truth manifest ([tools/ground_truth.json](tools/ground_truth.json)), works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (auto-trimming indoor charging prefixes by default, selecting a target-band-weighted outdoor Quiet Baseline that excludes residual burner windows, flagging broadband `6.3 + 10 + 12.5 kHz` `high_local_hf_masking` Placement QA without evening-insect false warnings, and matching `EP-01..` episode IDs across both PNGs and reports):
+Powered by the decoupled ML-ready Classification Core ([tools/acoustic_classifier.py](tools/acoustic_classifier.py)) and backed by the 8-day labeled ground-truth manifest ([tools/ground_truth.json](tools/ground_truth.json), Schema v2.0), works seamlessly on legacy 24-band Phase 3 CSVs, 26-band Phase 4 CSVs, and 75-column Phase 5 CSVs (auto-trimming indoor charging prefixes by default, selecting a target-band-weighted outdoor Quiet Baseline that excludes residual burner & insect windows, filtering Hallway Inverter A/C false positives, classifying 3 water-source subtypes, flagging broadband `6.3 + 10 + 12.5 kHz` `high_local_hf_masking` Placement QA, masking `dt > 5 min` power-off gaps cleanly on spectrograms, and matching `EP-01..` episode IDs across both PNGs and reports):
 
 Rows without valid timestamps are ignored; if no valid timestamp remains, the analyzer exits with a clear error.
 
@@ -209,7 +252,8 @@ python -m venv .venv
 | `--out-dir` | `reports/<date>` | Output folder for generated evidence artifacts. |
 | `--outdoor-only` | Auto (`True` when shift detected) | Explicitly trim leading indoor charging segment before outdoor deployment. |
 | `--include-indoor` / `--full-day` | `False` | Keep leading indoor segment in charts/report instead of auto-trimming (baseline stays outdoor-only). |
-| `--start` | Full file start | Optional window start (`HH:MM`). |
+| `--zoom-data` | `False` | Zoom X-axis tightly to recorded rows instead of the default fixed `00:00–24:00` full-day axis. |
+| `--start` | Full file start | Optional window start (`HH:MM`, automatically disables fixed 24h axis). |
 | `--end` | Full file end | Optional window end (`HH:MM`). |
 | `--baseline` | Auto outdoor target-quietest 30m | Quiet baseline range (`HH:MM-HH:MM`) for $\Delta L_{90}$ contrast plots (auto mode weights `2–5 kHz` + `4 kHz` and excludes residual `4k - 2.5k > 1.5 dB` burner windows). |
 | `--gap-bridge` | `3` | Maximum gap (minutes) bridged inside one continuous HF episode. |
@@ -219,8 +263,8 @@ python -m venv .venv
 | `--evening-check` | `None` | Optional `HH:MM` cutoff (e.g. `18:30`) to print evening/nighttime false-positive alert count. |
 
 Generated outputs under `reports/<date>/`:
-- `<date>_executive_summary.png`: Stakeholder-ready summary with 4 KPI cards (Clean vs Water-Masked minutes, peak emergence, filtered ambient minutes, hardware & Placement QA), 6-lane Event Swimlane Gantt with non-overlapping `EP-01..` callouts, and 0 dB-referenced 5-minute rolling median trend.
-- `<date>_evidence_spectrogram.png`: Technical appendix with gain-aware `L90` spectrogram (`[-88, -65] dBFS` @ `+33 dB`), `Delta L90` (`[-5, +12] dB`) + Red/Orange `hf_alert` top strip & `EP-01..` callouts, cyan `2–5 kHz` framing, and bottom `SHTC3` Temp/Dew/RH panel (Phase 5).
+- `<date>_executive_summary.png`: Stakeholder-ready summary with 4 KPI cards (Clean vs Water-Masked minutes, peak emergence, filtered ambient minutes, hardware & Placement QA), 7-lane Event Swimlane Gantt (including `Hallway Inverter A/C`) with non-overlapping `EP-01..` callouts, and gap-aware 0 dB-referenced 5-minute rolling median trend.
+- `<date>_evidence_spectrogram.png`: Technical appendix with gap-masked (`No Data / Power Off` for `dt > 5 min`) gain-aware `L90` spectrogram (`[-88, -65] dBFS` @ `+33 dB`), `Delta L90` (`[-5, +12] dB`) + Red/Orange `hf_alert` & Purple `Hallway A/C (Rej)` top strip with `EP-01..` callouts, cyan `2–5 kHz` framing, and bottom `SHTC3` Temp/Dew/RH panel (Phase 5).
 - `<date>_evidence_report.md`: Bilingual Thai/English evidence summary, Dual-Path detector breakdown (`clean` vs `water_masked`), Placement QA (`high_local_hf_masking`), environmental dew-point checks, and merged rejected non-target clusters.
 - `<date>_hf_episodes.csv`: Per-episode timestamps, `detect_mode` (`clean`/`water_masked`/`mixed`), dominant band, max emergence, prominence, and `delta_la90_dba`.
 

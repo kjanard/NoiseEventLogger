@@ -1,6 +1,7 @@
 #include "network_sync.h"
 #include "config.h"
 #include "rtc_time.h"
+#include "storage_log.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -8,15 +9,24 @@
 #include "secrets.example.h"
 #endif
 
+#ifndef BATCH_SYNC_URL
+#define BATCH_SYNC_URL ""
+#endif
+#ifndef BATCH_SYNC_TOKEN
+#define BATCH_SYNC_TOKEN ""
+#endif
+
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <atomic>
+#include <ctype.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -33,8 +43,10 @@ enum WifiSmState {
   WIFI_SM_NTP_SLEEP
 };
 
-constexpr uint32_t HTTP_POST_TASK_STACK = 8192;
-constexpr UBaseType_t HTTP_POST_TASK_PRIO = 1;
+constexpr uint32_t    HTTP_POST_TASK_STACK  = 8192;
+constexpr UBaseType_t HTTP_POST_TASK_PRIO   = 1;
+constexpr uint32_t    BATCH_SYNC_TASK_STACK = 16384;  // 16 KB headroom for mbedTLS + HTTPClient + SD listing
+constexpr UBaseType_t BATCH_SYNC_TASK_PRIO  = 1;
 
 JsonSlot         *s_http_ring         = nullptr;
 size_t            s_ring_head         = 0;
@@ -44,6 +56,22 @@ uint32_t          s_ring_head_seq     = 0;
 SemaphoreHandle_t s_http_mutex        = nullptr;
 TaskHandle_t      s_http_task_handle  = nullptr;
 char              s_http_tx_buf[HTTP_JSON_SLOT_SIZE];
+
+// Phase 6: Incremental Batch CSV Sync state
+TaskHandle_t      s_batch_task_handle = nullptr;
+uint8_t          *s_batch_chunk_buf   = nullptr;
+bool              s_batch_enabled     = false;
+uint32_t          s_last_batch_ms     = 0;
+
+std::atomic<bool>     s_batch_stop_req{false};
+std::atomic<bool>     s_batch_stopped{true};
+std::atomic<bool>     s_batch_pending{false};
+std::atomic<bool>     s_batch_running{false};
+std::atomic<uint8_t>  s_batch_fail_streak{0U};
+std::atomic<uint32_t> s_latest_vbat_mv{4000U};
+std::atomic<uint32_t> s_batch_total_bytes{0U};
+std::atomic<uint32_t> s_batch_last_ok_ms{0U};
+std::atomic<uint32_t> s_batch_files_ok{0U};
 
 WifiSmState       s_wifi_state        = WIFI_SM_DISABLED;
 uint32_t          s_wifi_state_ts_ms  = 0;
@@ -66,6 +94,56 @@ bool hasStr(const char *s) {
 
 bool isHttpsUrl(const char *url) {
   return (url != nullptr && strncmp(url, "https://", 8) == 0);
+}
+
+const char *activeBatchToken() {
+  if (hasStr(BATCH_SYNC_TOKEN)) {
+    return BATCH_SYNC_TOKEN;
+  }
+  return INGEST_AUTH_TOKEN;
+}
+
+bool isChargingOrUsbPower(uint32_t vbat_mv) {
+  // < 2500 mV => USB-powered with battery switch OFF; >= 4120 mV => charging / full on USB or powerbank
+  return (vbat_mv < LOW_BAT_MIN_PRESENT_MV) || (vbat_mv >= BATCH_SYNC_CHARGE_VBAT_MV);
+}
+
+void configureTlsClient(WiFiClientSecure &tls_client) {
+#ifdef INGEST_ROOT_CA
+  if (hasStr(INGEST_ROOT_CA)) {
+    tls_client.setCACert(INGEST_ROOT_CA);
+  } else {
+    tls_client.setInsecure();
+  }
+#else
+  tls_client.setInsecure();
+#endif
+}
+
+bool parseJsonUint32(const char *json, const char *key, uint32_t *out_val) {
+  if (json == nullptr || key == nullptr || out_val == nullptr) {
+    return false;
+  }
+  char pattern[48];
+  snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+  const char *p = strstr(json, pattern);
+  if (p == nullptr) {
+    return false;
+  }
+  p += strlen(pattern);
+  while (*p != '\0' && (*p == ' ' || *p == '\t' || *p == ':')) {
+    ++p;
+  }
+  if (!isdigit(static_cast<unsigned char>(*p))) {
+    return false;
+  }
+  char *endptr = nullptr;
+  const unsigned long val = strtoul(p, &endptr, 10);
+  if (endptr == p) {
+    return false;
+  }
+  *out_val = static_cast<uint32_t>(val);
+  return true;
 }
 
 void powerDownWifiRadio() {
@@ -146,15 +224,7 @@ void processOneHttpPost() {
 
   bool begun = false;
   if (isHttpsUrl(INGEST_URL)) {
-#ifdef INGEST_ROOT_CA
-    if (hasStr(INGEST_ROOT_CA)) {
-      tls_client.setCACert(INGEST_ROOT_CA);
-    } else {
-      tls_client.setInsecure();
-    }
-#else
-    tls_client.setInsecure();
-#endif
+    configureTlsClient(tls_client);
     begun = http.begin(tls_client, INGEST_URL);
   } else {
     begun = http.begin(INGEST_URL);
@@ -183,7 +253,6 @@ void processOneHttpPost() {
     s_http_state.store(HTTP_STATE_OK, std::memory_order_relaxed);
     Serial.printf("[HTTP] POST OK (code=%d, remaining=%u)\n", code, static_cast<unsigned>(rem));
   } else if (code >= 400 && code < 500 && code != 408 && code != 429) {
-    // Permanent client rejection (e.g. 400/401/403/404/422): drop head so later minutes are not blocked forever
     const size_t rem = popHttpSlotIfSeq(slot_seq);
     s_http_state.store(HTTP_STATE_ERR, std::memory_order_relaxed);
     Serial.printf("[HTTP] POST permanently rejected (code=%d) -> dropped (remaining=%u)\n",
@@ -207,6 +276,275 @@ void HttpPostTask(void *arg) {
   vTaskDelete(nullptr);
 }
 
+// --- Phase 6: Incremental Byte-Offset CSV Batch Sync Helpers ---
+
+bool queryServerFileBytes(const char *filename, uint32_t *out_server_bytes, int *out_http_code) {
+  char url[416];
+  const char sep = (strchr(BATCH_SYNC_URL, '?') != nullptr) ? '&' : '?';
+  const int n = snprintf(url, sizeof(url), "%s%cdevice=%s&file=%.39s", BATCH_SYNC_URL, sep, DEVICE_ID, filename);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) {
+    if (out_http_code != nullptr) *out_http_code = -1;
+    return false;
+  }
+
+  HTTPClient http;
+  WiFiClientSecure tls_client;
+  http.setConnectTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+  http.setTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+
+  bool begun = false;
+  if (isHttpsUrl(url)) {
+    configureTlsClient(tls_client);
+    begun = http.begin(tls_client, url);
+  } else {
+    begun = http.begin(url);
+  }
+  if (!begun) {
+    if (out_http_code != nullptr) *out_http_code = -1;
+    return false;
+  }
+
+  const char *tok = activeBatchToken();
+  if (hasStr(tok)) {
+    char auth_hdr[192];
+    snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
+    http.addHeader("Authorization", auth_hdr);
+    http.addHeader("X-Sync-Token", tok);
+  }
+
+  const int code = http.GET();
+  String body = (code == 200) ? http.getString() : String();
+  http.end();
+
+  if (out_http_code != nullptr) {
+    *out_http_code = code;
+  }
+  if (code != 200) {
+    return false;
+  }
+  return parseJsonUint32(body.c_str(), "server_bytes", out_server_bytes);
+}
+
+bool uploadSingleCsvFile(const StorageLogFileInfo_t &finfo, uint32_t *out_sent_bytes, int *out_last_code) {
+  if (out_sent_bytes != nullptr) *out_sent_bytes = 0;
+
+  uint32_t server_bytes = 0;
+  int code = 0;
+  if (!queryServerFileBytes(finfo.name, &server_bytes, &code)) {
+    if (out_last_code != nullptr) *out_last_code = code;
+    Serial.printf("[Sync] Query failed for %s (HTTP %d)\n", finfo.name, code);
+    return false;
+  }
+  if (out_last_code != nullptr) *out_last_code = code;
+
+  if (server_bytes >= finfo.size_bytes) {
+    return true;  // Already fully synced
+  }
+
+  uint32_t offset = server_bytes;
+  uint32_t total_sent = 0;
+  uint8_t conflict_retries = 0;
+
+  while (!s_batch_stop_req.load(std::memory_order_acquire) &&
+         s_wifi_connected.load(std::memory_order_acquire)) {
+    uint32_t current_size = finfo.size_bytes;
+    const int nread = StorageLog_ReadChunkLineAligned(finfo.name,
+                                                      offset,
+                                                      s_batch_chunk_buf,
+                                                      BATCH_SYNC_CHUNK_BYTES,
+                                                      &current_size);
+    if (nread < 0) {
+      Serial.printf("[Sync] SD read error on %s @ %lu\n", finfo.name, static_cast<unsigned long>(offset));
+      return false;
+    }
+    if (nread == 0) {
+      break;
+    }
+
+    HTTPClient http;
+    WiFiClientSecure tls_client;
+    http.setConnectTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+    http.setTimeout(BATCH_SYNC_HTTP_TIMEOUT_MS);
+
+    bool begun = false;
+    if (isHttpsUrl(BATCH_SYNC_URL)) {
+      configureTlsClient(tls_client);
+      begun = http.begin(tls_client, BATCH_SYNC_URL);
+    } else {
+      begun = http.begin(BATCH_SYNC_URL);
+    }
+    if (!begun) {
+      if (out_last_code != nullptr) *out_last_code = -1;
+      return false;
+    }
+
+    http.addHeader("Content-Type", "text/csv");
+    http.addHeader("X-Device-Id", DEVICE_ID);
+    http.addHeader("X-Log-File", finfo.name);
+    char off_str[20];
+    snprintf(off_str, sizeof(off_str), "%lu", static_cast<unsigned long>(offset));
+    http.addHeader("X-Byte-Offset", off_str);
+
+    const char *tok = activeBatchToken();
+    if (hasStr(tok)) {
+      char auth_hdr[192];
+      snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", tok);
+      http.addHeader("Authorization", auth_hdr);
+      http.addHeader("X-Sync-Token", tok);
+    }
+
+    const int post_code = http.POST(s_batch_chunk_buf, static_cast<size_t>(nread));
+    String resp = (post_code == 200 || post_code == 409) ? http.getString() : String();
+    http.end();
+
+    if (out_last_code != nullptr) *out_last_code = post_code;
+    s_last_http_code.store(post_code, std::memory_order_relaxed);
+
+    if (post_code >= 200 && post_code < 300) {
+      uint32_t new_srv = offset + static_cast<uint32_t>(nread);
+      parseJsonUint32(resp.c_str(), "server_bytes", &new_srv);
+      offset = new_srv;
+      total_sent += static_cast<uint32_t>(nread);
+      if (offset >= current_size) {
+        break;
+      }
+      vTaskDelay(pdMS_TO_TICKS(50));  // Yield briefly between chunks
+    } else if (post_code == 409 && conflict_retries < 2U) {
+      uint32_t actual_srv = 0;
+      if (parseJsonUint32(resp.c_str(), "server_bytes", &actual_srv)) {
+        Serial.printf("[Sync] 409 offset resync on %s: %lu -> %lu\n",
+                      finfo.name,
+                      static_cast<unsigned long>(offset),
+                      static_cast<unsigned long>(actual_srv));
+        offset = actual_srv;
+        conflict_retries++;
+        if (offset >= current_size) {
+          break;
+        }
+      } else {
+        return false;
+      }
+    } else {
+      Serial.printf("[Sync] POST failed for %s @ %lu (HTTP %d)\n",
+                    finfo.name,
+                    static_cast<unsigned long>(offset),
+                    post_code);
+      return false;
+    }
+  }
+
+  if (out_sent_bytes != nullptr) {
+    *out_sent_bytes = total_sent;
+  }
+  return !s_batch_stop_req.load(std::memory_order_acquire) && s_wifi_connected.load(std::memory_order_acquire);
+}
+
+void runBatchSyncPass() {
+  if (!s_batch_enabled || s_batch_chunk_buf == nullptr) {
+    s_batch_pending.store(false, std::memory_order_release);
+    return;
+  }
+
+  s_batch_running.store(true, std::memory_order_release);
+  s_http_state.store(HTTP_STATE_SYNCING, std::memory_order_relaxed);
+
+  StorageLogFileInfo_t files[BATCH_SYNC_MAX_FILES_PER_RUN];
+  const size_t n_files = StorageLog_ListCsvFiles(files, BATCH_SYNC_MAX_FILES_PER_RUN);
+  if (n_files == 0) {
+    Serial.println("[Sync] No CSV logs found on SD (nothing to upload)");
+    s_http_state.store(HTTP_STATE_OK, std::memory_order_relaxed);
+    s_batch_last_ok_ms.store(millis(), std::memory_order_relaxed);
+    s_batch_pending.store(false, std::memory_order_release);
+    s_batch_running.store(false, std::memory_order_release);
+    return;
+  }
+
+  bool all_ok = true;
+  uint32_t pass_bytes = 0;
+  uint32_t pass_files = 0;
+  int last_code = 200;
+
+  Serial.printf("[Sync] Starting incremental batch sync (%u newest CSV file(s))...\n",
+                static_cast<unsigned>(n_files));
+
+  for (size_t i = 0; i < n_files; ++i) {
+    if (s_batch_stop_req.load(std::memory_order_acquire) || !s_wifi_connected.load(std::memory_order_acquire)) {
+      all_ok = false;
+      break;
+    }
+    uint32_t sent = 0;
+    int fcode = 0;
+    const bool ok = uploadSingleCsvFile(files[i], &sent, &fcode);
+    last_code = fcode;
+    if (ok) {
+      pass_bytes += sent;
+      pass_files++;
+      if (sent > 0) {
+        Serial.printf("[Sync] %s: +%lu B synced (total %lu B)\n",
+                      files[i].name,
+                      static_cast<unsigned long>(sent),
+                      static_cast<unsigned long>(files[i].size_bytes));
+      }
+    } else {
+      all_ok = false;
+      if (fcode == 401 || fcode == 403) {
+        Serial.println("[Sync] Auth rejected (401/403) -> check BATCH_SYNC_TOKEN in secrets.h");
+        break;
+      }
+    }
+  }
+
+  s_last_http_code.store(last_code, std::memory_order_relaxed);
+  const UBaseType_t stack_hwm_bytes = uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t);
+  if (all_ok) {
+    s_batch_fail_streak.store(0U, std::memory_order_relaxed);
+    s_batch_total_bytes.fetch_add(pass_bytes, std::memory_order_relaxed);
+    s_batch_files_ok.store(pass_files, std::memory_order_relaxed);
+    s_batch_last_ok_ms.store(millis(), std::memory_order_relaxed);
+    s_http_state.store(HTTP_STATE_OK, std::memory_order_relaxed);
+    s_batch_pending.store(false, std::memory_order_release);
+    Serial.printf("[Sync] Batch sync OK | files=%lu | uploaded=%lu B | total=%lu B | stack_free=%lu B\n",
+                  static_cast<unsigned long>(pass_files),
+                  static_cast<unsigned long>(pass_bytes),
+                  static_cast<unsigned long>(s_batch_total_bytes.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long>(stack_hwm_bytes));
+  } else {
+    s_http_state.store(HTTP_STATE_ERR, std::memory_order_relaxed);
+    const uint8_t fails = static_cast<uint8_t>(s_batch_fail_streak.fetch_add(1U, std::memory_order_relaxed) + 1U);
+    const bool permanent_auth = (last_code == 401 || last_code == 403);
+    if (permanent_auth || fails >= 2U) {
+      // Stop retrying until next scheduled cycle (or manual trigger) to protect 18650 battery
+      s_batch_pending.store(false, std::memory_order_release);
+      Serial.printf("[Sync] Batch sync stopped (HTTP=%d, attempts=%u, uploaded=%lu B) -> will retry next cycle\n",
+                    last_code,
+                    static_cast<unsigned>(fails),
+                    static_cast<unsigned long>(pass_bytes));
+    } else {
+      // Keep s_batch_pending=true for 1 transient retry after brief delay / reconnect
+      Serial.printf("[Sync] Batch sync incomplete (HTTP=%d, attempt=%u/2, uploaded=%lu B) -> retrying in 5s\n",
+                    last_code,
+                    static_cast<unsigned>(fails),
+                    static_cast<unsigned long>(pass_bytes));
+      vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+  }
+
+  s_batch_running.store(false, std::memory_order_release);
+}
+
+void BatchSyncTask(void *arg) {
+  (void)arg;
+  while (!s_batch_stop_req.load(std::memory_order_acquire)) {
+    if (s_batch_pending.load(std::memory_order_acquire) &&
+        s_wifi_connected.load(std::memory_order_acquire)) {
+      runBatchSyncPass();
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
+  }
+  s_batch_stopped.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
 void releaseHttpResources() {
   if (s_http_ring != nullptr) {
     free(s_http_ring);
@@ -222,6 +560,14 @@ void releaseHttpResources() {
   s_queued_count.store(0, std::memory_order_relaxed);
 }
 
+void releaseBatchResources() {
+  if (s_batch_chunk_buf != nullptr) {
+    free(s_batch_chunk_buf);
+    s_batch_chunk_buf = nullptr;
+  }
+  s_batch_enabled = false;
+}
+
 }  // namespace
 
 bool NetworkSync_Init() {
@@ -229,12 +575,12 @@ bool NetworkSync_Init() {
     return true;
   }
 
-  const bool wifi_cfg = hasStr(WIFI_SSID);
-  const bool http_cfg = wifi_cfg && hasStr(INGEST_URL);
+  const bool wifi_cfg  = hasStr(WIFI_SSID);
+  const bool http_cfg  = wifi_cfg && hasStr(INGEST_URL);
+  const bool batch_cfg = wifi_cfg && hasStr(BATCH_SYNC_URL);
 
-  s_http_state.store(http_cfg ? HTTP_STATE_IDLE : HTTP_STATE_DISABLED, std::memory_order_relaxed);
+  s_http_state.store((http_cfg || batch_cfg) ? HTTP_STATE_IDLE : HTTP_STATE_DISABLED, std::memory_order_relaxed);
 
-  // Allocate HTTP retry ring buffer in OPI PSRAM only when HTTP ingest is enabled
   size_t ring_bytes = 0;
   if (http_cfg) {
     ring_bytes = sizeof(JsonSlot) * HTTP_QUEUE_DEPTH;
@@ -266,7 +612,8 @@ bool NetworkSync_Init() {
   WiFi.setAutoReconnect(false);
   WiFi.setSleep(false);
   s_backoff_ms = WIFI_BACKOFF_MIN_MS;
-  startWifiAttempt();
+  s_last_batch_ms = millis();
+  s_batch_fail_streak.store(0U, std::memory_order_relaxed);
 
   bool http_ready = false;
   if (http_cfg && s_http_ring != nullptr && s_http_mutex != nullptr) {
@@ -286,24 +633,70 @@ bool NetworkSync_Init() {
       releaseHttpResources();
       ring_bytes = 0;
       s_http_state.store(HTTP_STATE_ERR, std::memory_order_relaxed);
-      Serial.println("[Net] WARN: Failed to create HttpPostTask -> HTTP POST disabled (SD logging continues)");
+      Serial.println("[Net] WARN: Failed to create HttpPostTask -> HTTP POST disabled");
     } else {
       http_ready = true;
     }
   }
 
-  Serial.printf("[Net] PSRAM HTTP queue=%u slots (%lu B) | HTTP POST: %s\n",
-                http_ready ? static_cast<unsigned>(HTTP_QUEUE_DEPTH) : 0U,
-                static_cast<unsigned long>(ring_bytes),
-                http_ready ? (isHttpsUrl(INGEST_URL) ? "ENABLED (HTTPS async)" : "ENABLED (HTTP async)")
-                           : (http_cfg ? "DEGRADED (NTP-only fallback)" : "DISABLED (NTP-only)"));
+  if (batch_cfg) {
+    s_batch_chunk_buf = static_cast<uint8_t *>(
+        heap_caps_malloc(BATCH_SYNC_CHUNK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (s_batch_chunk_buf == nullptr) {
+      s_batch_chunk_buf = static_cast<uint8_t *>(malloc(BATCH_SYNC_CHUNK_BYTES));
+    }
+    if (s_batch_chunk_buf != nullptr) {
+      s_batch_stop_req.store(false, std::memory_order_release);
+      s_batch_stopped.store(false, std::memory_order_release);
+      const BaseType_t bres = xTaskCreatePinnedToCore(BatchSyncTask,
+                                                      "BatchSyncTask",
+                                                      BATCH_SYNC_TASK_STACK,
+                                                      nullptr,
+                                                      BATCH_SYNC_TASK_PRIO,
+                                                      &s_batch_task_handle,
+                                                      SYSTEM_IO_TASK_CORE);
+      if (bres == pdPASS) {
+        s_batch_enabled = true;
+        s_batch_pending.store(true, std::memory_order_release);  // Sync catch-up at boot once Wi-Fi connects
+      } else {
+        s_batch_task_handle = nullptr;
+        s_batch_stop_req.store(true, std::memory_order_release);
+        s_batch_stopped.store(true, std::memory_order_release);
+        releaseBatchResources();
+        Serial.println("[Sync] WARN: Failed to create BatchSyncTask -> Batch CSV sync disabled");
+      }
+    } else {
+      Serial.println("[Sync] WARN: Failed to allocate 12KB chunk buffer -> Batch CSV sync disabled");
+    }
+  }
+
+  startWifiAttempt();
+
+  Serial.printf("[Net] Live HTTP: %s | Batch CSV Sync: %s (chg=15m, bat=2h, hold KEY 1.5s / 'SYNC')\n",
+                http_ready ? "ENABLED" : "OFF",
+                s_batch_enabled ? (isHttpsUrl(BATCH_SYNC_URL) ? "ENABLED (HTTPS W:SLP)" : "ENABLED (HTTP W:SLP)")
+                                : "DISABLED");
 
   s_inited = true;
-  return !http_cfg || http_ready;
+  return (!http_cfg || http_ready) && (!batch_cfg || s_batch_enabled);
 }
 
 void NetworkSync_Shutdown() {
   s_wifi_connected.store(false, std::memory_order_release);
+
+  if (s_batch_task_handle != nullptr) {
+    s_batch_stop_req.store(true, std::memory_order_release);
+    const uint32_t wait_start = millis();
+    while (!s_batch_stopped.load(std::memory_order_acquire) &&
+           (millis() - wait_start) < (BATCH_SYNC_HTTP_TIMEOUT_MS + 1000UL)) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (!s_batch_stopped.load(std::memory_order_acquire)) {
+      vTaskSuspend(s_batch_task_handle);
+    }
+    s_batch_task_handle = nullptr;
+  }
+
   if (s_http_task_handle != nullptr) {
     s_http_stop_req.store(true, std::memory_order_release);
     const uint32_t wait_start = millis();
@@ -316,7 +709,51 @@ void NetworkSync_Shutdown() {
     }
     s_http_task_handle = nullptr;
   }
+
   powerDownWifiRadio();
+}
+
+void NetworkSync_UpdateBatteryMv(uint32_t vbat_mv) {
+  s_latest_vbat_mv.store(vbat_mv, std::memory_order_relaxed);
+}
+
+bool NetworkSync_RequestBatchSync(const char *reason) {
+  if (!s_inited || !s_batch_enabled || s_wifi_state == WIFI_SM_DISABLED) {
+    return false;
+  }
+  s_batch_fail_streak.store(0U, std::memory_order_relaxed);
+  s_batch_pending.store(true, std::memory_order_release);
+  s_last_batch_ms = millis();
+  Serial.printf("[Sync] Batch sync requested (%s)\n", (reason != nullptr) ? reason : "manual");
+  if (s_wifi_state == WIFI_SM_NTP_SLEEP || s_wifi_state == WIFI_SM_BACKOFF) {
+    s_backoff_ms = WIFI_BACKOFF_MIN_MS;
+    startWifiAttempt();
+  }
+  return true;
+}
+
+void NetworkSync_PrintSyncStatus() {
+  const uint32_t vbat = s_latest_vbat_mv.load(std::memory_order_relaxed);
+  const bool chg = isChargingOrUsbPower(vbat);
+  const uint32_t last_ok = s_batch_last_ok_ms.load(std::memory_order_relaxed);
+  const uint32_t age_s = (last_ok > 0) ? ((millis() - last_ok) / 1000UL) : 0UL;
+  Serial.printf("[Sync] enabled=%u | url=%s | state=%d | last_http=%d | pending=%u | running=%u | "
+                "files_ok=%lu | total_bytes=%lu | last_ok=%lus ago | vbat=%lumV (%s)\n",
+                s_batch_enabled ? 1U : 0U,
+                hasStr(BATCH_SYNC_URL) ? BATCH_SYNC_URL : "(none)",
+                static_cast<int>(s_http_state.load(std::memory_order_relaxed)),
+                s_last_http_code.load(std::memory_order_relaxed),
+                s_batch_pending.load(std::memory_order_relaxed) ? 1U : 0U,
+                s_batch_running.load(std::memory_order_relaxed) ? 1U : 0U,
+                static_cast<unsigned long>(s_batch_files_ok.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(s_batch_total_bytes.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(age_s),
+                static_cast<unsigned long>(vbat),
+                chg ? "CHARGE/15m" : "BAT/2h");
+}
+
+bool NetworkSync_IsBatchSyncConfigured() {
+  return s_batch_enabled;
 }
 
 bool NetworkSync_IsWifiSleeping() {
@@ -330,6 +767,27 @@ void NetworkSync_Poll() {
 
   const uint32_t now_ms = millis();
   const wl_status_t st = WiFi.status();
+
+  // Periodic Phase 6 Batch Sync scheduler (on-charge 15m / outdoor battery 2h)
+  if (s_batch_enabled && !s_batch_pending.load(std::memory_order_relaxed) &&
+      !s_batch_running.load(std::memory_order_relaxed)) {
+    const uint32_t vbat = s_latest_vbat_mv.load(std::memory_order_relaxed);
+    const bool charging = isChargingOrUsbPower(vbat);
+    const bool enough_bat = charging || (vbat > BATCH_SYNC_MIN_VBAT_MV);
+    const uint32_t interval_ms = charging ? BATCH_SYNC_CHARGE_INTERVAL_MS : BATCH_SYNC_OUTDOOR_INTERVAL_MS;
+    if (enough_bat && (now_ms - s_last_batch_ms) >= interval_ms) {
+      s_last_batch_ms = now_ms;
+      s_batch_fail_streak.store(0U, std::memory_order_relaxed);
+      s_batch_pending.store(true, std::memory_order_release);
+      Serial.printf("[Sync] Scheduled %s batch sync due (vbat=%lu mV)\n",
+                    charging ? "15m charging" : "2h outdoor",
+                    static_cast<unsigned long>(vbat));
+      if (s_wifi_state == WIFI_SM_NTP_SLEEP) {
+        startWifiAttempt();
+        return;
+      }
+    }
+  }
 
   switch (s_wifi_state) {
     case WIFI_SM_CONNECTING:
@@ -345,6 +803,20 @@ void NetworkSync_Poll() {
       } else if ((now_ms - s_wifi_state_ts_ms) >= WIFI_CONNECT_TIMEOUT_MS) {
         RtcTime_OnWifiDisconnected();
         powerDownWifiRadio();
+        // If battery-saving W:SLP mode cannot reach Wi-Fi after 2 attempts during batch sync,
+        // sleep until next scheduled cycle instead of draining the 18650 endlessly.
+        if (s_http_task_handle == nullptr && s_batch_enabled && s_batch_pending.load(std::memory_order_relaxed)) {
+          const uint8_t fails = static_cast<uint8_t>(s_batch_fail_streak.fetch_add(1U, std::memory_order_relaxed) + 1U);
+          if (fails >= 2U) {
+            s_batch_pending.store(false, std::memory_order_release);
+            s_http_state.store(HTTP_STATE_ERR, std::memory_order_relaxed);
+            s_wifi_state = WIFI_SM_NTP_SLEEP;
+            s_wifi_state_ts_ms = now_ms;
+            s_last_batch_ms = now_ms;
+            Serial.println("[Sync] Wi-Fi unreachable (2 attempts) -> returning to W:SLP until next cycle");
+            break;
+          }
+        }
         s_wifi_state = WIFI_SM_BACKOFF;
         s_wifi_state_ts_ms = now_ms;
         Serial.printf("[WiFi] Connect timeout -> Wi-Fi OFF, retry in %lu ms\n", static_cast<unsigned long>(s_backoff_ms));
@@ -359,20 +831,20 @@ void NetworkSync_Poll() {
         s_wifi_state_ts_ms = now_ms;
         Serial.printf("[WiFi] Disconnected -> Wi-Fi OFF, retry in %lu ms\n", static_cast<unsigned long>(s_backoff_ms));
       } else if (s_http_task_handle == nullptr) {
-        const bool ntp_updated = (RtcTime_GetNtpSyncCount() != s_ntp_sync_count_seen);
-        if (ntp_updated) {
+        const bool ntp_done = (RtcTime_GetNtpSyncCount() != s_ntp_sync_count_seen) ||
+                              ((now_ms - s_wifi_state_ts_ms) >= NTP_WIFI_SYNC_TIMEOUT_MS);
+        const bool batch_busy = s_batch_enabled &&
+                                (s_batch_pending.load(std::memory_order_acquire) ||
+                                 s_batch_running.load(std::memory_order_acquire));
+        if (ntp_done && !batch_busy) {
           RtcTime_OnWifiDisconnected();
           powerDownWifiRadio();
           s_wifi_state = WIFI_SM_NTP_SLEEP;
           s_wifi_state_ts_ms = now_ms;
-          Serial.println("[Net] NTP-only sync complete -> Wi-Fi powered OFF (next sync in 24h)");
-        } else if ((now_ms - s_wifi_state_ts_ms) >= NTP_WIFI_SYNC_TIMEOUT_MS) {
-          RtcTime_OnWifiDisconnected();
-          powerDownWifiRadio();
-          s_wifi_state = WIFI_SM_BACKOFF;
-          s_wifi_state_ts_ms = now_ms;
-          Serial.printf("[Net] NTP sync timeout -> Wi-Fi powered OFF, retry in %lu ms\n",
-                        static_cast<unsigned long>(s_backoff_ms));
+          s_last_batch_ms = now_ms;
+          Serial.println(s_batch_enabled
+                             ? "[Net] NTP + Batch Sync complete -> Wi-Fi powered OFF (W:SLP)"
+                             : "[Net] NTP-only sync complete -> Wi-Fi powered OFF (next sync in 24h)");
         }
       }
       break;
@@ -413,7 +885,6 @@ bool NetworkSync_EnqueueJson(const char *json_payload) {
   }
 
   if (s_ring_count >= HTTP_QUEUE_DEPTH) {
-    // Drop oldest queued sample to retain freshest telemetry on extended outage
     s_ring_head = (s_ring_head + 1U) % HTTP_QUEUE_DEPTH;
     s_ring_count--;
     s_ring_head_seq++;

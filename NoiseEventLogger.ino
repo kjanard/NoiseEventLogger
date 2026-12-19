@@ -238,25 +238,26 @@ void refreshUiSnapshotAndDraw(uint32_t vbat_mv) {
 }
 
 bool pollKeyButton() {
-  static int s_last_raw = HIGH;
-  static int s_stable_state = HIGH;
-  static uint32_t s_last_edge_ms = 0;
-  static uint32_t s_last_toggle_ms = 0;
+  static int      s_last_raw          = HIGH;
+  static int      s_stable_state      = HIGH;
+  static uint32_t s_last_edge_ms      = 0;
+  static uint32_t s_press_start_ms    = 0;
+  static uint32_t s_last_action_ms    = 0;
+  static bool     s_long_press_fired  = false;
 
   const uint32_t now_ms = millis();
+  if (now_ms < 300UL) {
+    // Ignore wake-from-deep-sleep KEY hold/release bounce during early boot
+    s_keyIrqPending.store(false, std::memory_order_relaxed);
+    return false;
+  }
   if (s_keyIrqPending.exchange(false, std::memory_order_acq_rel)) {
-    // Ignore wake-from-deep-sleep release bounce within 300 ms of boot and enforce 250 ms cooldown
-    if (now_ms >= 300UL && (now_ms - s_last_toggle_ms) >= 250UL) {
-      s_markerActive = !s_markerActive;
-      if (s_markerActive) {
-        s_markerLatchedThisMin = true;
-      }
-      s_last_toggle_ms = now_ms;
+    if (s_stable_state == HIGH && (now_ms - s_last_action_ms) >= 250UL) {
       s_stable_state = LOW;
       s_last_raw = LOW;
       s_last_edge_ms = now_ms;
-      Serial.printf("[Marker] KEY button -> marker=%u\n", s_markerActive ? 1U : 0U);
-      return true;
+      s_press_start_ms = now_ms;
+      s_long_press_fired = false;
     }
   }
 
@@ -265,18 +266,39 @@ bool pollKeyButton() {
     s_last_raw = raw;
     s_last_edge_ms = now_ms;
   }
+
   if ((now_ms - s_last_edge_ms) >= KEY_DEBOUNCE_MS && raw != s_stable_state) {
     s_stable_state = raw;
-    if (s_stable_state == LOW && (now_ms - s_last_toggle_ms) >= 250UL) {
-      s_markerActive = !s_markerActive;
-      if (s_markerActive) {
-        s_markerLatchedThisMin = true;
+    if (s_stable_state == LOW) {
+      s_press_start_ms = now_ms;
+      s_long_press_fired = false;
+    } else {
+      // Button released: short tap (< KEY_SYNC_LONG_PRESS_MS) toggles *MARK*
+      if (!s_long_press_fired && s_press_start_ms > 0 && (now_ms - s_last_action_ms) >= 250UL) {
+        s_markerActive = !s_markerActive;
+        if (s_markerActive) {
+          s_markerLatchedThisMin = true;
+        }
+        s_last_action_ms = now_ms;
+        Serial.printf("[Marker] KEY tap -> marker=%u\n", s_markerActive ? 1U : 0U);
+        return true;
       }
-      s_last_toggle_ms = now_ms;
-      Serial.printf("[Marker] KEY button -> marker=%u\n", s_markerActive ? 1U : 0U);
-      return true;
     }
   }
+
+  // Long-press hold (>= 1.5s) triggers immediate Batch CSV Sync without toggling *MARK*
+  if (s_stable_state == LOW && !s_long_press_fired && s_press_start_ms > 0 &&
+      (now_ms - s_press_start_ms) >= KEY_SYNC_LONG_PRESS_MS) {
+    s_long_press_fired = true;
+    s_last_action_ms = now_ms;
+    if (NetworkSync_RequestBatchSync("KEY_HOLD")) {
+      Serial.println("[Sync] KEY long-press -> manual batch sync triggered");
+    } else {
+      Serial.println("[Sync] KEY long-press -> batch sync not configured");
+    }
+    return true;
+  }
+
   return false;
 }
 
@@ -534,7 +556,9 @@ void SystemIoTask(void *arg) {
     const uint32_t now_ms = millis();
     if (need_lcd_refresh || (now_ms - last_lcd_ms) >= RLCD_REFRESH_INTERVAL_MS) {
       last_lcd_ms = now_ms;
-      refreshUiSnapshotAndDraw(readBatteryMilliVolts());
+      const uint32_t live_vbat_mv = readBatteryMilliVolts();
+      NetworkSync_UpdateBatteryMv(live_vbat_mv);
+      refreshUiSnapshotAndDraw(live_vbat_mv);
     }
 
     vTaskDelay(pdMS_TO_TICKS(20));
