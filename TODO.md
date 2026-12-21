@@ -1,6 +1,6 @@
 # TODO — แผนทดสอบตามมาตรฐาน IEC 61672 และประมาณการค่าใช้จ่าย (PTEC)
 
-> บันทึกเมื่อ 2026-11-27 · อัปเดต 2026-12-19 · สถานะโปรเจกต์: **Phase 6 (Keep-Alive TLS Batch CSV Cloud Sync + Web Dashboard 6 ฟีเจอร์ + Dual-Mode Gas Burner Detector v3.2 SSoT: Python ↔ Web JS 100% Parity + ESP32-S3 Causal Real-Time Parity ~99.3%, 0 trailing FP)** เสร็จสมบูรณ์และผ่านการทดสอบบนบอร์ดจริง (`3.42 MB / 7 วัน` ใน ~29 วิ, `0` เฟรมหลุด) + Backtest 18 วัน (`0 FP` ครบทุก 8 วันเงียบ/ควบคุมรวม `2026-12-12/13/16/17` และทุก Hard Negative + แท็ก `DOMESTIC_CLEANING_WINDOW` วันเสาร์ `08:30–13:00`) พร้อมฐานข้อมูล Ground Truth 18 วัน (Schema v3.1) แล้ว (พร้อมปรับขึ้นระดับ **L1** ทันทีเมื่อสอบเทียบกับ Calibrator จริง)
+> บันทึกเมื่อ 2026-11-27 · อัปเดต 2026-12-21 · สถานะโปรเจกต์: **Phase 6 (Keep-Alive TLS Batch CSV Cloud Sync + Web Dashboard + Classifier v3.3 SSoT [Fountain-Aware + Own-Pump + Rain-Aware]: Python ↔ Web JS 100.00% Bit-Exact Parity ผ่าน `tests/verify_v33_parity.py` ครบ 7 วัน `2026-12-14..21` + ESP32-S3 Firmware v3.2 Causal Real-Time Streaming)** เสร็จสมบูรณ์และผ่านการทดสอบบนบอร์ดจริง (`3.42 MB / 7 วัน` ใน ~29 วิ, `0` เฟรมหลุด) + แท็ก `DOMESTIC_CLEANING_WINDOW` วันเสาร์ `08:30–13:00` + ฐานข้อมูล Ground Truth 18 วัน (Schema v3.1) แล้ว (พร้อมปรับขึ้นระดับ **L1** ทันทีเมื่อสอบเทียบกับ Calibrator จริง)
 >
 > **หมายเหตุความน่าเชื่อถือ:** รายการทดสอบด้านล่างสรุปจากความรู้ทั่วไปและผลค้นเว็บ ยังไม่ได้เทียบกับตัวมาตรฐาน IEC 61672 ฉบับจริง
 > และ **ตัวเลขค่าใช้จ่ายไม่ใช่ราคาจริง** (PTEC ไม่ประกาศราคาสาธารณะ ต้องขอใบเสนอราคา) ให้ตรวจกับ PTEC และตัวมาตรฐานก่อนตัดสินใจ

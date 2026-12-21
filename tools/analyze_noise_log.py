@@ -1662,6 +1662,11 @@ def main() -> int:
             if "rh_pct" in df.columns
             else None
         )
+        dev_alert_vec = (
+            pd.to_numeric(df["hf_alert"], errors="coerce").fillna(0).astype(int).to_numpy() == 1
+            if "hf_alert" in df.columns
+            else None
+        )
         det_full = detect_hf_minutes(
             full_l90,
             full_leq,
@@ -1671,6 +1676,7 @@ def main() -> int:
             band_offsets=band_offsets,
             classifier=RuleBasedTwinPeakClassifier(),
             rh_pct=rh_vec,
+            device_hf_alert=dev_alert_vec,
         )
         for col in det_full.columns:
             df[col] = det_full[col]

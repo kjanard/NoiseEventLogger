@@ -91,8 +91,10 @@ Arduino IDE compiles all `.h`/`.cpp` files inside the sketch folder automaticall
 ├── README.md                        # Quick start & Phase 4 overview
 ├── requirements.txt                 # Python dependencies for offline analyzer
 ├── reference/                       # Official Waveshare ESP32-S3-RLCD-4.2 demos & schematic (read-only)
+├── tests/
+│   └── verify_v33_parity.py         # Bit-exact JS (web/index.html) <-> Python (acoustic_classifier.py) v3.3 parity test
 ├── tools/
-│   ├── acoustic_classifier.py       # Phase 5: ML-ready Dual-Path Core, A/C Gate, 3-Class Water & Placement QA
+│   ├── acoustic_classifier.py       # Phase 5/6: ML-ready Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware) & Placement QA
 │   ├── analyze_noise_log.py         # Phase 4/5: Dual-Output executive/spectrogram PNG (gap-aware) & report generator
 │   ├── ground_truth.json            # 18-day labeled field ground truth (Schema v3.1) for regression & future ML
 │   └── sync_logs.py                 # Phase 6: Zero-dependency PC incremental pull, --analyze hook & --push backfill
@@ -374,7 +376,7 @@ One compact JSON object per minute (no pretty-printing over network):
      - `GET /api/upload.php?action=status&device=<id>&file=<csv>` returns `{"ok":true,"server_bytes":N}`.
      - `POST /api/upload.php` sends headers `Authorization: Bearer <token>` (and `X-Sync-Token`), `X-Device-Id`, `X-Log-File`, and `X-Byte-Offset` with raw `text/csv` chunk payload.
      - Server validates strict alphanumeric filename regex (rejecting dotfiles), verifies exact `CONTENT_LENGTH` and trailing `\n` (`400 incomplete_body` / `incomplete_csv_line`), acquires exclusive `flock()`, returns `409 {"error":"offset_mismatch","server_bytes":N}` on offset drift for automatic self-healing, and appends atomically.
-  4. **Web Viewer (`web/index.html`) & PC Sync (`tools/sync_logs.py`):** Browser dashboard loads authenticated CSVs via `web/api/logs.php` and renders interactive 26-band `L90`/`Delta L90` spectrograms (`dBFS`/`dBSPL` aware) and `Temp/RH/VBAT` charts; `tools/sync_logs.py` performs incremental pulls into `logs/` (with multi-device subfolder safety), optional `--analyze` report generation, and `--push` backfill.
+  4. **Web Viewer (`web/index.html`) & PC Sync (`tools/sync_logs.py`):** Browser dashboard loads authenticated CSVs via `web/api/logs.php`, runs **Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware)** in-browser (`100.00%` bit-exact parity with `tools/acoustic_classifier.py`, verified by `tests/verify_v33_parity.py`), and renders an 8-lane Event Classification Swimlane, 26-band `Delta L90`/`L90` spectrograms (`dBFS`/`dBSPL` aware), separated Own-Pump / Fountain Masking Placement QA banners, and `Temp/RH/VBAT` charts; `tools/sync_logs.py` performs incremental pulls into `logs/` (with multi-device subfolder safety), optional `--analyze` report generation, and `--push` backfill.
 
 ---
 

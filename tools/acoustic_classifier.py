@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.2)
+NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.3)
 
 Decouples acoustic signal classification, indoor/outdoor regime detection,
-quiet-baseline selection, episode clustering, confounder rejection, and
-Placement QA (Local HF Masking) from plotting/reporting so a future ML model
-(e.g., scikit-learn / ONNX / TFLite) can plug in cleanly via `AcousticClassifier`.
+quiet-baseline selection (with 15th-percentile insect anchoring), episode
+clustering, confounder rejection, and Placement QA (Own Pump + Fountain Masking)
+from plotting/reporting so a future ML model (e.g., scikit-learn / ONNX / TFLite)
+can plug in cleanly via `AcousticClassifier`.
 
-All detector constants are mirrored verbatim from firmware `config.h` (SSoT v3.2).
+Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware) maintains 100%
+bit-exact parity with the Web Cloud Viewer (`web/index.html`).
 """
 
 from __future__ import annotations
@@ -127,6 +129,67 @@ PERSIST_MIN_HITS = 3                # Confirm Mode A / B1 when hits >= 3 minutes
 PERSIST_BROAD_MIN_HITS = 6          # Confirm Mode B2 (Broadband Daytime) when hits >= 6 minutes
 PERSIST_ROAR_MIN_HITS = 7           # Confirm Mode B3 (Sustained Roar) when hits >= 7 minutes
 PERSIST_MAX_GAP_MINS = 2            # Allow up to 2-min gap from passing vehicles (never bridges hard_reject)
+
+# Classifier v3.3 SSoT Constants (Fountain-Aware + Own-Pump + Rain-Aware, 100% parity with web/index.html)
+V33_QUIET_WIN_ROWS = 30             # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3
+V33_INSECT_QUANTILE = 0.15          # Quantile anchor for 8k, 16k, 20k insect-prone bands
+
+# 1. Rain / Heavy Spray (checked BEFORE Own Pump)
+V33_RAIN_MIN_RH_PCT = 92.0
+V33_RAIN_MIN_DL10K_DB = 5.0
+V33_RAIN_MAX_R4_10_RH_DB = 2.0
+V33_RAIN_MIN_10K_DBFS = -73.0
+V33_RAIN_MAX_R4_10_HF_DB = 2.5
+V33_RAIN_MIN_D4K_DB = 2.8
+
+# 2. Own Water Pump (Core + 5-row neighbor bridge + persistFilter(3, 2))
+V33_PUMP_MIN_DL1K_DB = 4.5
+V33_PUMP_MIN_DL2K_DB = 5.5
+V33_PUMP_MIN_DL4K_DB = 5.5
+V33_PUMP_MIN_DL10K_DB = 5.0
+V33_PUMP_MIN_4K_DBFS = -80.5
+V33_PUMP_MAX_4K_DBFS = -73.0
+V33_PUMP_MAX_R4_10_DB = 1.8
+V33_PUMP_MIN_6K3_OVER_4K_DB = 0.3
+V33_PUMP_MAX_D4K_DB = 2.6
+V33_PUMP_MAX_D10K_DB = 3.0
+V33_PUMP_BRIDGE_MIN_NEIGHBORS = 3
+V33_PUMP_BRIDGE_MIN_DL10K_DB = 4.5
+V33_PUMP_BRIDGE_MAX_R4_10_DB = 2.0
+V33_PUMP_BRIDGE_MIN_DL4K_DB = 5.0
+V33_PUMP_MIN_RUN = 3
+V33_PUMP_MAX_GAP = 2
+
+# 3. Burner Mode A (Resonant 2k+4k, Fountain-Invariant, persistFilter(4, 3))
+V33_MODE_A_MIN_R2_25_DB = 0.9
+V33_MODE_A_MIN_R4_25_DB = 2.2
+V33_MODE_A_MIN_R4_5_DB = 0.8
+V33_MODE_A_MIN_R4_10_DB = 0.7
+V33_MODE_A_MIN_4K_DBFS = -81.5
+V33_MODE_A_MAX_D2K_DB = 4.5
+V33_MODE_A_MAX_D4K_DB = 6.5
+V33_MODE_A_DEV_MIN_R2_25_DB = 0.4
+V33_MODE_A_DEV_MIN_R4_25_DB = 2.0
+V33_MODE_A_MIN_RUN = 4
+V33_MODE_A_MAX_GAP = 3
+
+# 4. Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard, persistFilter(3, 2))
+MODE_B_MIN_RUN = 3
+V33_MODE_B_MAX_GAP = 2
+V33_MODE_B_MIN_4K_DBFS = -78.8
+V33_MODE_B_MIN_R4_10_DB = 4.0
+V33_MODE_B_MIN_R4_25_DB = 3.2
+V33_MODE_B_MIN_R4_63_DB = 0.5
+V33_MODE_B_ALT_R4_10_DB = 5.5
+V33_MODE_B_DAWN_START_HR = 6
+V33_MODE_B_DAWN_END_HR = 8
+V33_MODE_B_DAWN_MAX_CREST_DB = 4.2
+
+# 5-6. Fountain & Nocturnal Insect thresholds
+V33_FOUNTAIN_MIN_DL10K_DB = 2.0
+V33_INSECT_MIN_DL16_20_DB = 10.0
+V33_INSECT_MIN_DL8K_DB = 4.0
+V33_INSECT_MIN_8K_4K_DB = 3.0
 
 # Recurring Domestic Cleaning Window (Saturday 08:30-13:00 local) — report tag only (prevents ML overfitting)
 DOMESTIC_CLEANING_WEEKDAY = 5       # Monday=0 .. Saturday=5
@@ -321,6 +384,8 @@ class AcousticClassifier(ABC):
         ts_dt: Optional[pd.Series] = None,
         band_offsets: Optional[np.ndarray] = None,
         rh_pct: Optional[np.ndarray] = None,
+        quiet_vec: Optional[np.ndarray] = None,
+        device_hf_alert: Optional[np.ndarray] = None,
     ) -> pd.DataFrame:
         """Return per-minute classification DataFrame with hf_alert, detect_mode, and spectral metrics."""
 
@@ -491,6 +556,62 @@ def _causal_rolling_median(vec: np.ndarray, win: int = MODE_B_MEDIAN_WIN, min_p:
     return pd.Series(vec, dtype=float).rolling(win, min_periods=min_p).median().to_numpy(dtype=float)
 
 
+def _centered_rolling_median(vec: np.ndarray, win: int = 5) -> np.ndarray:
+    """Centered 5-row rolling median matching JS centeredMed5() (min_periods=1)."""
+    return (
+        pd.Series(vec, dtype=float)
+        .rolling(win, center=True, min_periods=1)
+        .median()
+        .fillna(0.0)
+        .to_numpy(dtype=float)
+    )
+
+
+def persist_filter(flags: np.ndarray, min_run: int, max_gap: int) -> np.ndarray:
+    """Keep only clusters with >= min_run True rows when bridging gaps <= max_gap rows."""
+    n_rows = len(flags)
+    out = np.zeros(n_rows, dtype=bool)
+    idxs = np.where(flags)[0]
+    if len(idxs) == 0:
+        return out
+    groups: List[List[int]] = [[int(idxs[0])]]
+    for idx in idxs[1:]:
+        idx_i = int(idx)
+        if (idx_i - groups[-1][-1] - 1) <= max_gap:
+            groups[-1].append(idx_i)
+        else:
+            groups.append([idx_i])
+    for g in groups:
+        if len(g) >= min_run:
+            out[g] = True
+    return out
+
+
+def compute_v33_quiet_baseline(l90_mat: np.ndarray) -> Tuple[np.ndarray, int, int]:
+    """Classifier v3.3 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring.
+
+    Selects the daily 30-row window with the lowest rolling median of
+    (l90_1k + l90_4k + l90_10k) / 3, then anchors insect-prone bands
+    (8 kHz, 16 kHz, 20 kHz) to min(quietWindowMedian, quantile15(allRows)).
+    Returns (quiet_vec, start_idx, end_idx).
+    """
+    n_rows, n_bands = l90_mat.shape
+    if n_rows == 0:
+        return np.zeros(n_bands, dtype=float), 0, 0
+    win = min(V33_QUIET_WIN_ROWS, n_rows)
+    q_scores = (l90_mat[:, 12] + l90_mat[:, 18] + l90_mat[:, 22]) / 3.0
+    roll_med = pd.Series(q_scores, dtype=float).rolling(win, min_periods=win).median()
+    end_idx = int(roll_med.idxmin()) if roll_med.notna().any() else (win - 1)
+    start_idx = max(0, end_idx - win + 1)
+    quiet = np.median(l90_mat[start_idx : end_idx + 1], axis=0).astype(float)
+    insect_bands = (21, 24, 25) if n_bands >= 26 else (21,)
+    for b in insect_bands:
+        q15 = float(np.quantile(l90_mat[:, b], V33_INSECT_QUANTILE))
+        if q15 < quiet[b]:
+            quiet[b] = q15
+    return quiet, start_idx, end_idx
+
+
 def _apply_gap_persistence(
     raw_mask: np.ndarray,
     hard_env_reject: np.ndarray,
@@ -525,12 +646,17 @@ def _apply_gap_persistence(
 
 
 class RuleBasedTwinPeakClassifier(AcousticClassifier):
-    """Dual-Mode Gas Burner Detector v3.2 (Mode A Twin-Peak Simmer/Mid + Mode B High-Fire Peak &
-    Causal-5m Broadband Daytime/Roar) with 10 kHz cleaning-floor guard, insect-immune prominence,
-    and 5 physical Hard Negative rejectors.
+    """Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware).
+
+    Maintains 100% bit-exact parity with the Web Cloud Viewer (`web/index.html`):
+      - Quiet Baseline: lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k)/3
+        + 15th-percentile anchoring on insect bands (8k, 16k, 20k).
+      - Priority order: Rain/Spray -> Own Water Pump -> Burner Mode A -> Burner Mode B
+        (with Dawn Guard 06:00-08:00) -> Fountain -> Non-exclusive Nocturnal Insect,
+        plus Cicada & AC/Trk lanes excluding Pump/Rain.
     """
 
-    name: str = "dual_mode_burner_v32"
+    name: str = "dual_mode_burner_v33"
 
     def predict_minutes(
         self,
@@ -541,6 +667,8 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         ts_dt: Optional[pd.Series] = None,
         band_offsets: Optional[np.ndarray] = None,
         rh_pct: Optional[np.ndarray] = None,
+        quiet_vec: Optional[np.ndarray] = None,
+        device_hf_alert: Optional[np.ndarray] = None,
     ) -> pd.DataFrame:
         n_rows, n_bands = l90_mat.shape
         raw_l90_mat = l90_mat - band_offsets[None, :] if band_offsets is not None else l90_mat
@@ -551,14 +679,35 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         shift_vec = floor_mat[:, 18] - base_ref[18]
         l90_ref = raw_l90_mat - shift_vec[:, None]
 
-        # Insect-immune 4 kHz prominence (2.5 kHz & 10 kHz reference; excludes 12.5k/16k/20k night insects)
-        d4_25 = l90_mat[:, 18] - l90_mat[:, 16]
-        d2_25 = l90_mat[:, 15] - l90_mat[:, 16]
+        # 1. Quiet Baseline & Insect Anchoring (v3.3 SSoT)
+        if quiet_vec is not None and len(quiet_vec) >= n_bands:
+            quiet = np.asarray(quiet_vec[:n_bands], dtype=float)
+        else:
+            quiet, _, _ = compute_v33_quiet_baseline(l90_mat)
+
+        # 2. Per-Minute Features
+        dl_1k = l90_mat[:, 12] - quiet[12]
+        dl_2k = l90_mat[:, 15] - quiet[15]
+        dl_4k = l90_mat[:, 18] - quiet[18]
+        dl_8k = l90_mat[:, 21] - quiet[21]
+        dl_10k = l90_mat[:, 22] - quiet[22]
+        dl_16k = (l90_mat[:, 24] - quiet[24]) if n_bands >= 26 else np.zeros(n_rows, dtype=float)
+        dl_20k = (l90_mat[:, 25] - quiet[25]) if n_bands >= 26 else np.zeros(n_rows, dtype=float)
+
+        d2k = leq_mat[:, 15] - l90_mat[:, 15]
+        d4k = leq_mat[:, 18] - l90_mat[:, 18]
+        d5k = leq_mat[:, 19] - l90_mat[:, 19]
+        d10k = leq_mat[:, 22] - l90_mat[:, 22]
+        d4k_med5 = _centered_rolling_median(d4k, win=5)
+        d5k_med5 = _centered_rolling_median(d5k, win=5)
+
+        r4_10 = l90_mat[:, 18] - l90_mat[:, 22]
+        r4_63 = l90_mat[:, 18] - l90_mat[:, 20]
+        r4_5 = l90_mat[:, 18] - l90_mat[:, 19]
+        r4_25 = l90_mat[:, 18] - l90_mat[:, 16]
+        r2_25 = l90_mat[:, 15] - l90_mat[:, 16]
+
         prom_4k = l90_mat[:, 18] - 0.5 * (l90_mat[:, 16] + l90_mat[:, 22])
-        roll_45 = l90_mat[:, 18] - l90_mat[:, 19]
-        diff_4_315 = l90_mat[:, 18] - l90_mat[:, 17]
-        crest_4k = leq_mat[:, 18] - l90_mat[:, 18]
-        crest_5k = leq_mat[:, 19] - l90_mat[:, 19]
         core_peak_l90 = np.maximum(l90_mat[:, 18], l90_mat[:, 19])
         core_peak_ex = np.maximum(ex[:, 18], ex[:, 19])
         hf_ref_l90 = 0.5 * (l90_mat[:, 16] + l90_mat[:, 22])
@@ -568,108 +717,132 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
             if rh_pct is not None and len(rh_pct) == n_rows
             else np.full(n_rows, np.nan, dtype=float)
         )
+        rh_ok = np.isfinite(rh_arr)
+        rh_under_92 = (~rh_ok) | (rh_arr < V33_RAIN_MIN_RH_PCT)
 
-        # Physical Hard Negative Rejectors
-        heavy_rain = (np.isfinite(rh_arr) & (rh_arr >= HN_RAIN_MIN_RH_PCT)) | (
-            (l90_ref[:, 12] > HN_RAIN_MIN_1K_DBFS) & (l90_ref[:, 23] > HN_RAIN_MIN_12K5_DBFS)
+        dev_alert = (
+            np.asarray(device_hf_alert, dtype=bool)
+            if device_hf_alert is not None and len(device_hf_alert) == n_rows
+            else np.zeros(n_rows, dtype=bool)
         )
-        if n_bands >= 26:
-            water_spray = (
-                (l90_ref[:, 23] > HN_SPRAY_MIN_12K5_DBFS)
-                & (l90_ref[:, 24] > HN_SPRAY_MIN_16K_DBFS)
-                & (l90_ref[:, 22] > HN_SPRAY_MIN_10K_DBFS)
-            )
-        else:
-            water_spray = (l90_ref[:, 23] > HN_SPRAY_MIN_12K5_DBFS) & (l90_ref[:, 22] > HN_SPRAY_MIN_10K_DBFS)
 
-        cicada_3k15 = (l90_mat[:, 17] > l90_mat[:, 18] + HN_CICADA_DIFF_DB) & (
+        # 3.1 Rain / Heavy Spray (checked BEFORE Own Pump)
+        is_rain = (
+            (rh_ok & (rh_arr >= V33_RAIN_MIN_RH_PCT) & (dl_10k >= V33_RAIN_MIN_DL10K_DB) & (r4_10 <= V33_RAIN_MAX_R4_10_RH_DB))
+            | ((l90_ref[:, 22] >= V33_RAIN_MIN_10K_DBFS) & (r4_10 <= V33_RAIN_MAX_R4_10_HF_DB))
+            | ((dl_10k >= V33_RAIN_MIN_DL10K_DB) & (r4_10 <= V33_RAIN_MAX_R4_10_HF_DB) & (d4k > V33_RAIN_MIN_D4K_DB))
+        )
+
+        # 3.2 Own Water Pump (Core + 5-row neighbor bridge + persistFilter(3, 2))
+        pump_core = (
+            (~is_rain)
+            & rh_under_92
+            & (dl_1k >= V33_PUMP_MIN_DL1K_DB)
+            & (dl_2k >= V33_PUMP_MIN_DL2K_DB)
+            & (dl_4k >= V33_PUMP_MIN_DL4K_DB)
+            & (dl_10k >= V33_PUMP_MIN_DL10K_DB)
+            & (l90_ref[:, 18] >= V33_PUMP_MIN_4K_DBFS)
+            & (l90_ref[:, 18] <= V33_PUMP_MAX_4K_DBFS)
+            & (r4_10 <= V33_PUMP_MAX_R4_10_DB)
+            & ((-r4_63) >= V33_PUMP_MIN_6K3_OVER_4K_DB)
+            & (d4k <= V33_PUMP_MAX_D4K_DB)
+            & (d10k <= V33_PUMP_MAX_D10K_DB)
+        )
+        pump_neigh_cnt = (
+            pd.Series(pump_core.astype(int))
+            .rolling(5, center=True, min_periods=1)
+            .sum()
+            .to_numpy(dtype=int)
+        )
+        pump_bridge = pump_core | (
+            rh_under_92
+            & (pump_neigh_cnt >= V33_PUMP_BRIDGE_MIN_NEIGHBORS)
+            & (dl_10k >= V33_PUMP_BRIDGE_MIN_DL10K_DB)
+            & (r4_10 <= V33_PUMP_BRIDGE_MAX_R4_10_DB)
+            & (dl_4k >= V33_PUMP_BRIDGE_MIN_DL4K_DB)
+        )
+        is_pump = persist_filter(pump_bridge, V33_PUMP_MIN_RUN, V33_PUMP_MAX_GAP)
+        is_rain = is_rain & (~is_pump)
+
+        # 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant)
+        mode_a_raw = (
+            (~is_pump)
+            & (~is_rain)
+            & (
+                (
+                    (r2_25 >= V33_MODE_A_MIN_R2_25_DB)
+                    & (r4_25 >= V33_MODE_A_MIN_R4_25_DB)
+                    & (r4_5 >= V33_MODE_A_MIN_R4_5_DB)
+                    & (r4_10 >= V33_MODE_A_MIN_R4_10_DB)
+                    & (l90_ref[:, 18] >= V33_MODE_A_MIN_4K_DBFS)
+                    & (d2k <= V33_MODE_A_MAX_D2K_DB)
+                    & (d4k <= V33_MODE_A_MAX_D4K_DB)
+                )
+                | (
+                    dev_alert
+                    & (r2_25 >= V33_MODE_A_DEV_MIN_R2_25_DB)
+                    & (r4_25 >= V33_MODE_A_DEV_MIN_R4_25_DB)
+                    & (r4_5 >= V33_MODE_A_MIN_R4_5_DB)
+                    & (d2k <= V33_MODE_A_MAX_D2K_DB)
+                )
+            )
+        )
+        is_mode_a = persist_filter(mode_a_raw, V33_MODE_A_MIN_RUN, V33_MODE_A_MAX_GAP)
+
+        # 3.4 Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard)
+        if ts_dt is not None and len(ts_dt) == n_rows:
+            hours = ts_dt.dt.hour.to_numpy(dtype=int)
+            is_dawn = (hours >= V33_MODE_B_DAWN_START_HR) & (hours < V33_MODE_B_DAWN_END_HR)
+        else:
+            is_dawn = np.zeros(n_rows, dtype=bool)
+
+        steady_dawn = (
+            (d4k <= V33_MODE_B_DAWN_MAX_CREST_DB)
+            & (d5k <= V33_MODE_B_DAWN_MAX_CREST_DB)
+            & (d4k_med5 <= V33_MODE_B_DAWN_MAX_CREST_DB)
+        )
+        steady_other = (
+            (d4k <= 5.5) & (d5k <= 5.5) & (d4k_med5 <= 5.2) & (d5k_med5 <= 5.2)
+        ) | (
+            (r4_10 >= 6.5) & (r4_63 >= 2.0) & (d4k <= 6.5) & (d5k <= 6.5) & (d4k_med5 <= 5.8)
+        )
+        steady_ok = np.where(is_dawn, steady_dawn, steady_other)
+
+        mode_b_raw = (
+            (~is_pump)
+            & (~is_rain)
+            & (~is_mode_a)
+            & (l90_ref[:, 18] >= V33_MODE_B_MIN_4K_DBFS)
+            & (r4_10 >= V33_MODE_B_MIN_R4_10_DB)
+            & (r4_25 >= V33_MODE_B_MIN_R4_25_DB)
+            & ((r4_63 >= V33_MODE_B_MIN_R4_63_DB) | (r4_10 >= V33_MODE_B_ALT_R4_10_DB))
+            & steady_ok
+        )
+        is_mode_b = persist_filter(mode_b_raw, MODE_B_MIN_RUN, V33_MODE_B_MAX_GAP)
+
+        # 3.5-3.7 Fountain, Nocturnal Insect (non-exclusive), Cicada & AC/Trk
+        alerts = is_mode_a | is_mode_b
+        is_fountain = (dl_10k >= V33_FOUNTAIN_MIN_DL10K_DB) & (~is_pump) & (~is_rain) & (~alerts)
+        is_insect = (~is_rain) & (
+            (dl_16k >= V33_INSECT_MIN_DL16_20_DB)
+            | (dl_20k >= V33_INSECT_MIN_DL16_20_DB)
+            | ((dl_8k >= V33_INSECT_MIN_DL8K_DB) & ((l90_mat[:, 21] - l90_mat[:, 18]) >= V33_INSECT_MIN_8K_4K_DB))
+        )
+        cicada_3k15 = (~is_pump) & (~is_rain) & (l90_mat[:, 17] > l90_mat[:, 18] + HN_CICADA_DIFF_DB) & (
             l90_ref[:, 17] > HN_CICADA_MIN_3K15_DBFS
         )
-        heavy_ac = (l90_ref[:, 0] > HN_HEAVY_AC_63_DBFS) & (l90_ref[:, 6] > HN_HEAVY_AC_250_DBFS)
-        heavy_ac_strict = heavy_ac & (l90_ref[:, 12] > HN_HEAVY_AC_1K_DBFS)
+        heavy_ac = (~is_pump) & (~is_rain) & (l90_ref[:, 0] > HN_HEAVY_AC_63_DBFS) & (l90_ref[:, 6] > HN_HEAVY_AC_250_DBFS)
         diesel_truck = (
-            (l90_ref[:, 0] > HN_DIESEL_63_DBFS)
+            (~is_pump)
+            & (~is_rain)
+            & (l90_ref[:, 0] > HN_DIESEL_63_DBFS)
             & (l90_ref[:, 6] < HN_DIESEL_250_MAX_DBFS)
-            & (crest_4k > HN_DIESEL_MIN_CREST_4K_DB)
+            & (d4k > HN_DIESEL_MIN_CREST_4K_DB)
         )
+        fnt_recov = alerts & (dl_10k >= V33_FOUNTAIN_MIN_DL10K_DB)
 
-        hard_env_reject = heavy_rain | water_spray | cicada_3k15 | heavy_ac | diesel_truck
-        clean_10k_floor = l90_ref[:, 22] <= BURNER_MAX_10K_DBFS
-
-        # Mode A: Simmer / Mid-fire Twin-Peak (2 kHz + 4 kHz steady L90; NO crest_4k cap; 10 kHz <= -80 dBFS)
-        mode_a = (
-            (l90_ref[:, 18] >= MODE_A_MIN_4K_DBFS)
-            & (d4_25 >= MODE_A_MIN_D4_25_DB)
-            & (prom_4k >= MODE_A_MIN_PROM_4K_DB)
-            & (d2_25 >= MODE_A_MIN_D2_25_DB)
-            & clean_10k_floor
-            & (~hard_env_reject)
-        )
-
-        # Mode B1: High-fire Narrow Peak (1-min fast path)
-        mode_b_peak = (
-            (l90_ref[:, 18] >= MODE_B_MIN_4K_DBFS)
-            & (d4_25 >= MODE_B_MIN_D4_25_DB)
-            & (prom_4k >= MODE_B_MIN_PROM_4K_DB)
-            & (roll_45 >= MODE_B_MIN_ROLL_4K_5K_DB)
-            & (diff_4_315 >= MODE_B_MIN_DIFF_4K_3K15_DB)
-            & (crest_4k <= MODE_B_MAX_CREST_4K_DB)
-            & (crest_5k <= MODE_B_MAX_CREST_5K_DB)
-            & clean_10k_floor
-            & (~hard_env_reject)
-        )
-
-        # Mode B2 (Broadband Daytime 2k+4k) & B3 (Sustained High-Fire Roar) via causal 5-min trailing median
-        s4 = _causal_rolling_median(l90_ref[:, 18])
-        s2 = _causal_rolling_median(l90_ref[:, 15])
-        s16 = _causal_rolling_median(l90_ref[:, 14])
-        s63 = _causal_rolling_median(l90_ref[:, 20])
-        s10 = _causal_rolling_median(l90_ref[:, 22])
-        s_cr4 = _causal_rolling_median(crest_4k)
-        lf_ok = l90_ref[:, 0] <= MODE_B_MAX_63_DBFS
-        med_ok = np.isfinite(s4) & np.isfinite(s2) & np.isfinite(s16) & np.isfinite(s63) & np.isfinite(s10) & np.isfinite(s_cr4)
-
-        mode_b_broad = (
-            med_ok
-            & (s4 >= MODE_B_BROAD_MIN_4K_DBFS)
-            & (s2 >= MODE_B_BROAD_MIN_2K_DBFS)
-            & ((s4 - s10) >= MODE_B_BROAD_MIN_4K_10K_DB)
-            & ((s2 - s10) >= MODE_B_BROAD_MIN_2K_10K_DB)
-            & ((s4 - s16) >= MODE_B_BROAD_MIN_4K_1K6_DB)
-            & ((s4 - s2) >= MODE_B_BROAD_MIN_4K_2K_DB)
-            & (s_cr4 <= MODE_B_BROAD_MAX_CREST_4K_DB)
-            & lf_ok
-            & clean_10k_floor
-            & (~hard_env_reject)
-        )
-
-        mode_b_roar = (
-            med_ok
-            & (s4 >= MODE_B_ROAR_MIN_4K_DBFS)
-            & (s2 >= MODE_B_ROAR_MIN_2K_DBFS)
-            & ((s4 - s10) >= MODE_B_ROAR_MIN_4K_10K_DB)
-            & ((s4 - s63) >= MODE_B_ROAR_MIN_4K_6K3_DB)
-            & (s_cr4 <= MODE_B_ROAR_MAX_CREST_4K_DB)
-            & lf_ok
-            & clean_10k_floor
-            & (~hard_env_reject)
-        )
-
-        mode_b_any = mode_b_peak | mode_b_broad | mode_b_roar
-        raw_hits = mode_a | mode_b_any
-
-        # Persistence Filter:
-        #   - Mode A / B1 (fast path): >= 3 hits, gap <= 2 min
-        #   - Mode B2 (Broadband Daytime): >= 6 hits, gap <= 2 min
-        #   - Mode B3 (Sustained Roar): >= 7 hits, gap <= 2 min
-        al_ab = _apply_gap_persistence(mode_a | mode_b_peak, hard_env_reject, ts_dt, PERSIST_MIN_HITS)
-        al_broad = _apply_gap_persistence(mode_b_broad, hard_env_reject, ts_dt, PERSIST_BROAD_MIN_HITS)
-        al_roar = _apply_gap_persistence(mode_b_roar, hard_env_reject, ts_dt, PERSIST_ROAR_MIN_HITS)
-
-        alerts = al_ab | al_broad | al_roar
-        is_high_fire = alerts & ((al_ab & mode_b_peak) | al_roar | (al_broad & (~(al_ab & mode_a))))
         detect_modes: List[str] = [
-            "high_fire" if is_high_fire[i] else ("simmer_mid" if alerts[i] else "none")
+            "simmer_mid" if is_mode_a[i] else ("high_fire" if is_mode_b[i] else "none")
             for i in range(n_rows)
         ]
         dom_clean_win = detect_domestic_cleaning_window(ts_dt, n_rows=n_rows)
@@ -686,39 +859,48 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
             peak_bands.append(suffixes[dom_b])
             prom_vals[i] = float(prom_4k[i])
             emerg_vals[i] = float(core_peak_ex[i])
-            crest_vals[i] = float(crest_4k[i])
+            crest_vals[i] = float(d4k[i])
             peak_l90_vals[i] = float(core_peak_l90[i])
 
             rparts: List[str] = []
-            if heavy_rain[i]:
-                rparts.append("heavy_rain")
-            if water_spray[i]:
-                rparts.append("water_spray")
+            if is_rain[i]:
+                rparts.append("rain_spray")
+            if is_pump[i]:
+                rparts.append("own_pump")
+            if is_fountain[i]:
+                rparts.append("fountain")
             if cicada_3k15[i]:
                 rparts.append("cicada_3k15")
             if heavy_ac[i]:
                 rparts.append("heavy_ac")
             if diesel_truck[i]:
                 rparts.append("diesel_truck")
-            if not clean_10k_floor[i]:
-                rparts.append("hf10k_water_floor")
-            if crest_4k[i] > MODE_B_MAX_CREST_4K_DB:
-                rparts.append("high_crest")
+            if is_insect[i]:
+                rparts.append("nocturnal_insect")
             reject_reasons.append("+".join(rparts) if rparts else "none")
 
         return pd.DataFrame(
             {
                 "hf_alert": alerts,
                 "detect_mode": detect_modes,
-                "raw_burner_clean": mode_a,
-                "raw_burner_wm": mode_b_any,
-                "raw_burner_hit": raw_hits,
+                "is_mode_a": is_mode_a,
+                "is_mode_b": is_mode_b,
+                "fnt_recov": fnt_recov,
+                "is_pump": is_pump,
+                "is_rain": is_rain,
+                "is_fountain": is_fountain,
+                "is_insect": is_insect,
+                "dl_10k": dl_10k,
+                "raw_burner_clean": mode_a_raw,
+                "raw_burner_wm": mode_b_raw,
+                "raw_burner_hit": mode_a_raw | mode_b_raw,
                 "domestic_cleaning_window": dom_clean_win,
-                "hallway_inverter_ac": heavy_ac_strict & (~alerts),
-                "hard_neg_heavy_rain": heavy_rain,
-                "hard_neg_water_spray": water_spray,
+                "hallway_inverter_ac": heavy_ac & (~alerts),
+                "hard_neg_heavy_rain": is_rain,
+                "hard_neg_water_spray": is_fountain,
+                "hard_neg_own_pump": is_pump,
                 "hard_neg_cicada_3k15": cicada_3k15,
-                "hard_neg_heavy_ac": heavy_ac_strict,
+                "hard_neg_heavy_ac": heavy_ac,
                 "hard_neg_diesel_truck": diesel_truck,
                 "ac_reject_reason": np.array(reject_reasons, dtype=object),
                 "hf_band": peak_bands,
@@ -740,8 +922,10 @@ def detect_hf_minutes(
     band_offsets: Optional[np.ndarray] = None,
     classifier: Optional[AcousticClassifier] = None,
     rh_pct: Optional[np.ndarray] = None,
+    quiet_vec: Optional[np.ndarray] = None,
+    device_hf_alert: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
-    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier)."""
+    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier v3.3 SSoT)."""
     clf = classifier if classifier is not None else RuleBasedTwinPeakClassifier()
     return clf.predict_minutes(
         l90_mat=l90_mat,
@@ -751,6 +935,8 @@ def detect_hf_minutes(
         ts_dt=ts_dt,
         band_offsets=band_offsets,
         rh_pct=rh_pct,
+        quiet_vec=quiet_vec,
+        device_hf_alert=device_hf_alert,
     )
 
 
@@ -992,53 +1178,13 @@ def select_quiet_baseline(
         sub_ts = ts.reset_index(drop=True)
         suffix_lbl = "auto"
 
-    # Score 30-min outdoor windows prioritizing quiet target bands (2-5 kHz + 4 kHz) alongside
-    # upper HF & LA90, while excluding windows with residual burner shape (4k - 2.5k > 1.5 dB),
-    # narrowband 6.3 kHz insects, 16-20 kHz ultrasonic chorus, or power-off gaps.
-    target_2_5k = np.mean(sub_l90[:, 15:20], axis=1)
-    upper_hf = np.mean(sub_l90[:, 20:24], axis=1)
-    score_1m = (0.50 * target_2_5k) + (0.25 * sub_l90[:, 18]) + (0.15 * upper_hf) + (0.10 * sub_la90)
-    dip_4k_2k5 = sub_l90[:, 18] - sub_l90[:, 16]
-    prom_6k3 = sub_l90[:, 20] - 0.5 * (sub_l90[:, 19] + sub_l90[:, 21])
-    if sub_l90.shape[1] >= 26:
-        hf_ref_l90 = 0.5 * (sub_l90[:, 22] + sub_l90[:, 23])
-        ultra_prom = np.maximum(sub_l90[:, 24], sub_l90[:, 25]) - hf_ref_l90
-    else:
-        ultra_prom = np.zeros(len(score_1m), dtype=float)
-
-    win = min(30, len(score_1m))
-    roll_score = pd.Series(score_1m).rolling(win, min_periods=win).mean()
-    roll_dip = pd.Series(dip_4k_2k5).rolling(win, min_periods=win).median()
-    roll_6k3 = pd.Series(prom_6k3).rolling(win, min_periods=win).median()
-    roll_ultra = pd.Series(ultra_prom).rolling(win, min_periods=win).median()
-    # Reject 30-row windows that span a large power-off gap (> 45 min elapsed for 30 rows)
-    ts_sec = sub_ts.astype("int64") / 1e9
-    win_span_min = (ts_sec - ts_sec.shift(win - 1)) / 60.0
-    no_gap = win_span_min.isna() | (win_span_min <= (win + 15.0))
-
-    valid_strict = (
-        roll_score.notna()
-        & no_gap
-        & (roll_dip <= 1.5)
-        & (roll_6k3 <= 2.0)
-        & (roll_ultra <= 10.0)
-    )
-    valid_mid = roll_score.notna() & no_gap & (roll_dip <= 1.5) & (roll_6k3 <= 2.5)
-    valid_win = roll_score.notna() & (roll_dip <= 1.5)
-    if valid_strict.any():
-        end_idx = int(roll_score.where(valid_strict).idxmin())
-    elif valid_mid.any():
-        end_idx = int(roll_score.where(valid_mid).idxmin())
-    elif valid_win.any():
-        end_idx = int(roll_score.where(valid_win).idxmin())
-    elif roll_score.notna().any():
-        end_idx = int(roll_score.idxmin())
-    else:
-        end_idx = int(np.argmin(score_1m))
-    start_idx = max(0, end_idx - win + 1)
+    # Classifier v3.3 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring:
+    # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insects),
+    # with insect bands (8k, 16k, 20k) anchored to min(quietWindowMedian, quantile15(allRows)).
+    quiet_vec, start_idx, end_idx = compute_v33_quiet_baseline(sub_l90)
     sl = slice(start_idx, end_idx + 1)
     label = f"{sub_ts.iloc[start_idx].strftime('%H:%M')}–{sub_ts.iloc[end_idx].strftime('%H:%M')} ({suffix_lbl})"
-    return np.median(sub_l90[sl], axis=0), float(np.median(sub_la90[sl])), label
+    return quiet_vec, float(np.median(sub_la90[sl])), label
 
 
 def cluster_hf_episodes(

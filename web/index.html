@@ -455,7 +455,7 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">Burner Target (Classifier v3.2)</div>
+          <div class="label">Burner Target (Classifier v3.3)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
@@ -475,19 +475,21 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Event Classification Swimlane (Classifier v3.2 SSoT)</h2>
-          <span class="meta" id="meta-swim">แยกเสียงเป้าหมาย (เตาฟู่) ออกจากฝนตก / ฉีดน้ำ / จั๊กจั่น / แอร์ / แมลงกลางคืน · คลิกแถบเพื่อดูสเปกตรัม</span>
+          <h2>Event Classification Swimlane (Classifier v3.3 SSoT)</h2>
+          <span class="meta" id="meta-swim">Fountain-Aware + Own-Pump + Rain-Aware · คลิกแถบเพื่อดูสเปกตรัม</span>
         </div>
         <div class="legend-row">
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#f97316"></span>TARGET: เตาฟู่ Mode B (High-Fire / Broad)</span>
-          <span class="leg-item"><span class="leg-swatch" style="background:#0ea5e9"></span>Filtered: ฝนตกหนัก / ฉีดน้ำ / อ่างน้ำ</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#22d3ee"></span>Filtered: ปั๊มน้ำบ้านตนเอง</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#3b82f6"></span>Filtered: น้ำพุบ่อปลา / Masking</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#6366f1"></span>Filtered: ฝนตกหนัก / ฉีดน้ำ</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#eab308"></span>Filtered: จั๊กจั่น / นก (3.15k)</span>
-          <span class="leg-item"><span class="leg-swatch" style="background:#8b5cf6"></span>Filtered: คอยล์ร้อนแอร์ / รถดีเซล</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#94a3b8"></span>Filtered: คอยล์ร้อนแอร์ / รถดีเซล</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#ec4899"></span>Filtered: แมลงกลางคืน (8k / 16–20k)</span>
         </div>
         <div class="canvas-wrap">
-          <canvas id="cv-swim" class="chart" width="1280" height="196"></canvas>
+          <canvas id="cv-swim" class="chart" width="1280" height="248"></canvas>
           <div id="tip-swim" class="tooltip"></div>
         </div>
       </section>
@@ -954,75 +956,136 @@
       if (!rows.length) return null;
       rows.sort((a, b) => a.tMs - b.tMs);
 
-      // Compute auto-quietest 30-min baseline matching Python select_quiet_baseline()
-      // (excludes residual burner shape d4_25 > 1.5, 6.3k narrowband insects, 16k ultrasonic chorus, and gaps)
-      const win = Math.min(30, rows.length);
-      let bestStrictEnd = -1, bestStrictSc = Infinity;
-      let bestMidEnd = -1, bestMidSc = Infinity;
-      let bestAnyEnd = win - 1, bestAnySc = Infinity;
-      for (let i = win - 1; i < rows.length; i++) {
-        const noGap = (rows[i].tMs - rows[i - win + 1].tMs) <= (win + 15) * 60000;
-        let sum = 0;
-        const dips = [], p63s = [], ultras = [];
-        for (let k = i - win + 1; k <= i; k++) {
-          const l = rows[k].l90;
-          const m25 = (l[15] + l[16] + l[17] + l[18] + l[19]) / 5;
-          const mhf = (l[20] + l[21] + l[22] + l[23]) / 4;
-          const la = Number.isFinite(rows[k].la90) ? rows[k].la90 : m25;
-          sum += 0.50 * m25 + 0.25 * l[18] + 0.15 * mhf + 0.10 * la;
-          dips.push(l[18] - l[16]);
-          p63s.push(l[20] - 0.5 * (l[19] + l[21]));
-          if (nBands >= 26) {
-            ultras.push(Math.max(l[24], l[25]) - 0.5 * (l[22] + l[23]));
-          } else {
-            ultras.push(0);
-          }
-        }
-        const sc = sum / win;
-        dips.sort((a, b2) => a - b2);
-        p63s.sort((a, b2) => a - b2);
-        ultras.sort((a, b2) => a - b2);
-        const medDip = dips[Math.floor(dips.length / 2)];
-        const med63 = p63s[Math.floor(p63s.length / 2)];
-        const medUl = ultras[Math.floor(ultras.length / 2)];
-        if (sc < bestAnySc) { bestAnySc = sc; bestAnyEnd = i; }
-        if (noGap && medDip <= 1.5 && med63 <= 2.5 && sc < bestMidSc) { bestMidSc = sc; bestMidEnd = i; }
-        if (noGap && medDip <= 1.5 && med63 <= 2.0 && medUl <= 10.0 && sc < bestStrictSc) { bestStrictSc = sc; bestStrictEnd = i; }
+      // Exact median & linear-interpolated quantile helpers (matching numpy/pandas)
+      const calcMedian = (arr) => {
+        if (!arr.length) return NaN;
+        const s = arr.slice().sort((a, b) => a - b);
+        const m = s.length >> 1;
+        return (s.length & 1) ? s[m] : 0.5 * (s[m - 1] + s[m]);
+      };
+      const calcQuantile = (arr, q) => {
+        if (!arr.length) return NaN;
+        const s = arr.slice().sort((a, b) => a - b);
+        const pos = (s.length - 1) * q;
+        const lo = Math.floor(pos);
+        const hi = Math.ceil(pos);
+        return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
+      };
+
+      // Classifier v3.3 SSoT — 1. Quiet Baseline & Insect Anchoring
+      // Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insect bursts)
+      const nRows = rows.length;
+      const win = Math.min(30, nRows);
+      const qScores = new Float64Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        const l = rows[i].l90;
+        qScores[i] = (l[12] + l[18] + l[22]) / 3.0;
       }
-      const bestEnd = bestStrictEnd >= 0 ? bestStrictEnd : (bestMidEnd >= 0 ? bestMidEnd : bestAnyEnd);
+      let bestEnd = win - 1;
+      let bestMed = Infinity;
+      const winBuf = new Array(win);
+      for (let i = win - 1; i < nRows; i++) {
+        for (let k = 0; k < win; k++) winBuf[k] = qScores[i - win + 1 + k];
+        const med = calcMedian(winBuf);
+        if (med < bestMed) {
+          bestMed = med;
+          bestEnd = i;
+        }
+      }
       const qStart = Math.max(0, bestEnd - win + 1);
-      const quiet = new Float32Array(nBands);
+      const quiet = new Float64Array(nBands);
       for (let b = 0; b < nBands; b++) {
         const vals = [];
         for (let k = qStart; k <= bestEnd; k++) vals.push(rows[k].l90[b]);
-        vals.sort((a, b2) => a - b2);
-        quiet[b] = vals[Math.floor(vals.length / 2)];
+        quiet[b] = calcMedian(vals);
+      }
+      // Insect anchoring: base[band] = min(quietWindowMedian, quantile15(allRows)) for 8k, 16k, 20k
+      const insectBands = nBands >= 26 ? [21, 24, 25] : [21];
+      for (const b of insectBands) {
+        const allB = new Array(nRows);
+        for (let i = 0; i < nRows; i++) allB[i] = rows[i].l90[b];
+        const q15 = calcQuantile(allB, 0.15);
+        if (q15 < quiet[b]) quiet[b] = q15;
       }
       const quietLabel = `${fmtHm(rows[qStart].tMs)}–${fmtHm(rows[bestEnd].tMs)}`;
 
-      // Reference gain-scaled anechoic floor (for Classifier v3.2, Placement QA & Spectrum Slice)
+      // Reference gain-scaled anechoic floor (for Spectrum Slice reference & gain normalization)
       const baseFloor = has26 ? ANECHOIC_FLOOR_26_G33 : ANECHOIC_FLOOR_24_G24;
       const refGain = has26 ? 33.0 : 24.0;
       const hasValidFloor = rows[0].unit === "dBFS" || rows[0].hasCalCol;
       const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
       const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
 
-      // Client-side Dual-Mode Gas Burner Classifier v3.2 SSoT (identical to acoustic_classifier.py & dsp_octave.cpp)
-      const nRows = rows.length;
-      const rawA = new Uint8Array(nRows);
-      const rawBPeak = new Uint8Array(nRows);
-      const rawBBroad = new Uint8Array(nRows);
-      const rawBRoar = new Uint8Array(nRows);
-      const hardRej = new Uint8Array(nRows);
-      const clean10kArr = new Uint8Array(nRows);
-      const lfOkArr = new Uint8Array(nRows);
+      // Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware)
+      const MODE_B_MIN_RUN = 3;
 
-      const ref1k6 = new Float64Array(nRows);
-      const ref2k = new Float64Array(nRows);
-      const ref4k = new Float64Array(nRows);
-      const ref6k3 = new Float64Array(nRows);
-      const ref10k = new Float64Array(nRows);
-      const cr4Arr = new Float64Array(nRows);
+      // Centered 5-row rolling median helper (matches pandas rolling(5, center=True, min_periods=1).median())
+      const centeredMed5 = (arr) => {
+        const out = new Float64Array(nRows);
+        const buf = [];
+        for (let i = 0; i < nRows; i++) {
+          const s = Math.max(0, i - 2);
+          const e = Math.min(nRows - 1, i + 2);
+          buf.length = 0;
+          for (let k = s; k <= e; k++) {
+            const v = arr[k];
+            if (Number.isFinite(v)) buf.push(v);
+          }
+          out[i] = buf.length ? calcMedian(buf) : 0.0;
+        }
+        return out;
+      };
+
+      // Temporal persistence helper: keeps only clusters with >= minRun true rows when bridging gaps <= maxGap rows
+      const persistFilter = (flags, minRun, maxGap) => {
+        const out = new Uint8Array(nRows);
+        const idxs = [];
+        for (let i = 0; i < nRows; i++) if (flags[i]) idxs.push(i);
+        if (!idxs.length) return out;
+        const groups = [[idxs[0]]];
+        for (let k = 1; k < idxs.length; k++) {
+          const idxNow = idxs[k];
+          const grp = groups[groups.length - 1];
+          const prevI = grp[grp.length - 1];
+          if ((idxNow - prevI - 1) <= maxGap) {
+            grp.push(idxNow);
+          } else {
+            groups.push([idxNow]);
+          }
+        }
+        for (const g of groups) {
+          if (g.length >= minRun) {
+            for (const iG of g) out[iG] = 1;
+          }
+        }
+        return out;
+      };
+
+      // 2. Per-Minute Features
+      const dl1kArr = new Float64Array(nRows);
+      const dl2kArr = new Float64Array(nRows);
+      const dl4kArr = new Float64Array(nRows);
+      const dl8kArr = new Float64Array(nRows);
+      const dl10kArr = new Float64Array(nRows);
+      const dl16kArr = new Float64Array(nRows);
+      const dl20kArr = new Float64Array(nRows);
+
+      const d2kArr = new Float64Array(nRows);
+      const d4kArr = new Float64Array(nRows);
+      const d5kArr = new Float64Array(nRows);
+      const d10kArr = new Float64Array(nRows);
+
+      const r4_10Arr = new Float64Array(nRows);
+      const r4_63Arr = new Float64Array(nRows);
+      const r4_5Arr = new Float64Array(nRows);
+      const r4_25Arr = new Float64Array(nRows);
+      const r2_25Arr = new Float64Array(nRows);
+
+      const l63Arr = new Float64Array(nRows);
+      const l250Arr = new Float64Array(nRows);
+      const l3k15Arr = new Float64Array(nRows);
+      const l4kArr = new Float64Array(nRows);
+      const l10kArr = new Float64Array(nRows);
 
       for (let i = 0; i < nRows; i++) {
         const r = rows[i];
@@ -1031,62 +1094,150 @@
         const floor18 = baseFloor[18] + shFloor;
         const normShift = floor18 - ANECHOIC_FLOOR_26_G33[18];
 
-        const l63 = l[0] - normShift;
-        const l250 = l[6] - normShift;
-        const l1k = l[12] - normShift;
-        const l1k6 = l[14] - normShift;
-        const l2k = l[15] - normShift;
-        const l3k15 = l[17] - normShift;
-        const l4k = l[18] - normShift;
-        const l6k3 = l[20] - normShift;
-        const l10k = l[22] - normShift;
-        const l12k5 = l[23] - normShift;
-        const l16k = nBands >= 26 ? (l[24] - normShift) : -99.0;
+        l63Arr[i] = l[0] - normShift;
+        l250Arr[i] = l[6] - normShift;
+        l3k15Arr[i] = l[17] - normShift;
+        l4kArr[i] = l[18] - normShift;
+        l10kArr[i] = l[22] - normShift;
 
-        ref1k6[i] = l1k6;
-        ref2k[i] = l2k;
-        ref4k[i] = l4k;
-        ref6k3[i] = l6k3;
-        ref10k[i] = l10k;
+        dl1kArr[i] = l[12] - quiet[12];
+        dl2kArr[i] = l[15] - quiet[15];
+        dl4kArr[i] = l[18] - quiet[18];
+        dl8kArr[i] = l[21] - quiet[21];
+        dl10kArr[i] = l[22] - quiet[22];
+        dl16kArr[i] = nBands >= 26 ? (l[24] - quiet[24]) : 0.0;
+        dl20kArr[i] = nBands >= 26 ? (l[25] - quiet[25]) : 0.0;
 
-        const d4_25 = l[18] - l[16];
-        const d2_25 = l[15] - l[16];
-        const prom4k = l[18] - 0.5 * (l[16] + l[22]);
-        const roll45 = l[18] - l[19];
-        const diff4_315 = l[18] - l[17];
-        const cr4k = hasLeq ? (r.leq[18] - l[18]) : 0.0;
-        const cr5k = hasLeq ? (r.leq[19] - l[19]) : 0.0;
-        cr4Arr[i] = cr4k;
+        d2kArr[i] = hasLeq ? (r.leq[15] - l[15]) : 0.0;
+        d4kArr[i] = hasLeq ? (r.leq[18] - l[18]) : 0.0;
+        d5kArr[i] = hasLeq ? (r.leq[19] - l[19]) : 0.0;
+        d10kArr[i] = hasLeq ? (r.leq[22] - l[22]) : 0.0;
 
-        const isRain = (Number.isFinite(r.rh) && r.rh >= 96.0) || (l1k > -77.0 && l12k5 > -74.0);
-        const isSpray = nBands >= 26
-          ? (l12k5 > -70.0 && l16k > -62.0 && l10k > -72.0)
-          : (l12k5 > -70.0 && l10k > -72.0);
-        const isCicada = (l[17] > l[18] + 1.5) && (l3k15 > -70.0);
-        const isHeavyAc = (l63 > -65.0) && (l250 > -74.0);
-        const isDiesel = (l63 > -62.0) && (l250 < -76.0) && (cr4k > 6.5);
-        const hr = isRain || isSpray || isCicada || isHeavyAc || isDiesel;
-        const clean10k = l10k <= -80.0;
+        r4_10Arr[i] = l[18] - l[22];
+        r4_63Arr[i] = l[18] - l[20];
+        r4_5Arr[i] = l[18] - l[19];
+        r4_25Arr[i] = l[18] - l[16];
+        r2_25Arr[i] = l[15] - l[16];
 
-        hardRej[i] = hr ? 1 : 0;
-        clean10kArr[i] = clean10k ? 1 : 0;
-        lfOkArr[i] = (l63 <= -64.0) ? 1 : 0;
-        rawA[i] = (!hr && clean10k && l4k >= -81.8 && d4_25 >= 2.5 && prom4k >= 2.0 && d2_25 >= 1.0) ? 1 : 0;
-        rawBPeak[i] = (!hr && clean10k && l4k >= -76.5 && d4_25 >= 5.0 && prom4k >= 5.0 && roll45 >= 1.8 && diff4_315 >= 1.5 && cr4k <= 5.5 && cr5k <= 5.0) ? 1 : 0;
+        r.prom4k = l[18] - 0.5 * (l[16] + l[22]);
+        r.d4_25 = r4_25Arr[i];
+        r.d2_25 = r2_25Arr[i];
+        r.dl10k = dl10kArr[i];
+      }
 
-        // Ambient swimlane flags (evaluated after persistence confirms v3Alert)
-        const ex6k3 = l[20] - (baseFloor[20] + shFloor);
-        const ex8k = l[21] - (baseFloor[21] + shFloor);
-        const ex10k = l[22] - (baseFloor[22] + shFloor);
-        const ex12k5 = l[23] - (baseFloor[23] + shFloor);
-        const prom8k = l[21] - 0.5 * (l[20] + l[22]);
-        const isWaterBroad = hasValidFloor && ex6k3 >= 4.0 && Math.min(ex10k, ex12k5) >= 3.0;
-        let isInsect = hasValidFloor && ex8k >= 4.5 && prom8k >= 3.0;
-        if (nBands >= 26 && hasValidFloor) {
-          const exU = Math.max(l[24] - (baseFloor[24] + shFloor), l[25] - (baseFloor[25] + shFloor));
-          const promU = Math.max(l[24], l[25]) - 0.5 * (l[22] + l[23]);
-          if (exU >= 18.0 && promU >= 14.0) isInsect = true;
+      const d4kMed5 = centeredMed5(d4kArr);
+      const d5kMed5 = centeredMed5(d5kArr);
+
+      // 3.1 Rain / Heavy Spray (checked BEFORE Own Pump)
+      const isRainArr = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        const rh = rows[i].rh;
+        const rhOk = Number.isFinite(rh);
+        const rain =
+          (rhOk && rh >= 92.0 && dl10kArr[i] >= 5.0 && r4_10Arr[i] <= 2.0) ||
+          (l10kArr[i] >= -73.0 && r4_10Arr[i] <= 2.5) ||
+          (dl10kArr[i] >= 5.0 && r4_10Arr[i] <= 2.5 && d4kArr[i] > 2.8);
+        isRainArr[i] = rain ? 1 : 0;
+      }
+
+      // 3.2 Own Water Pump (NEW CLASS)
+      const pumpCore = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (isRainArr[i]) continue;
+        const rh = rows[i].rh;
+        const rhUnder92 = !Number.isFinite(rh) || rh < 92.0;
+        if (
+          rhUnder92 &&
+          dl1kArr[i] >= 4.5 &&
+          dl2kArr[i] >= 5.5 &&
+          dl4kArr[i] >= 5.5 &&
+          dl10kArr[i] >= 5.0 &&
+          l4kArr[i] >= -80.5 &&
+          l4kArr[i] <= -73.0 &&
+          r4_10Arr[i] <= 1.8 &&
+          (-r4_63Arr[i]) >= 0.3 &&
+          d4kArr[i] <= 2.6 &&
+          d10kArr[i] <= 3.0
+        ) {
+          pumpCore[i] = 1;
         }
+      }
+      const pumpBridge = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (pumpCore[i]) {
+          pumpBridge[i] = 1;
+          continue;
+        }
+        const rh = rows[i].rh;
+        if (Number.isFinite(rh) && rh >= 92.0) continue;
+        let cnt = 0;
+        const s = Math.max(0, i - 2);
+        const e = Math.min(nRows - 1, i + 2);
+        for (let k = s; k <= e; k++) if (pumpCore[k]) cnt++;
+        if (cnt >= 3 && dl10kArr[i] >= 4.5 && r4_10Arr[i] <= 2.0 && dl4kArr[i] >= 5.0) {
+          pumpBridge[i] = 1;
+        }
+      }
+      const isPumpArr = persistFilter(pumpBridge, 3, 2);
+      for (let i = 0; i < nRows; i++) {
+        if (isPumpArr[i]) isRainArr[i] = 0;
+      }
+
+      // 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant)
+      const modeARaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (isPumpArr[i] || isRainArr[i]) continue;
+        const hitA =
+          (r2_25Arr[i] >= 0.9 && r4_25Arr[i] >= 2.2 && r4_5Arr[i] >= 0.8 && r4_10Arr[i] >= 0.7 && l4kArr[i] >= -81.5 && d2kArr[i] <= 4.5 && d4kArr[i] <= 6.5) ||
+          (rows[i].alert && r2_25Arr[i] >= 0.4 && r4_25Arr[i] >= 2.0 && r4_5Arr[i] >= 0.8 && d2kArr[i] <= 4.5);
+        if (hitA) modeARaw[i] = 1;
+      }
+      const isModeAArr = persistFilter(modeARaw, 4, 3);
+
+      // 3.4 Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard)
+      const modeBRaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (isPumpArr[i] || isRainArr[i] || isModeAArr[i]) continue;
+        const tsStr = String(rows[i].ts || "");
+        const hr = tsStr.length >= 13 ? parseInt(tsStr.slice(11, 13), 10) : new Date(rows[i].tMs).getHours();
+        const isDawn = Number.isFinite(hr) && hr >= 6 && hr < 8;
+        const steadyOk = isDawn
+          ? (d4kArr[i] <= 4.2 && d5kArr[i] <= 4.2 && d4kMed5[i] <= 4.2)
+          : ((d4kArr[i] <= 5.5 && d5kArr[i] <= 5.5 && d4kMed5[i] <= 5.2 && d5kMed5[i] <= 5.2) ||
+             (r4_10Arr[i] >= 6.5 && r4_63Arr[i] >= 2.0 && d4kArr[i] <= 6.5 && d5kArr[i] <= 6.5 && d4kMed5[i] <= 5.8));
+        if (
+          l4kArr[i] >= -78.8 &&
+          r4_10Arr[i] >= 4.0 &&
+          r4_25Arr[i] >= 3.2 &&
+          (r4_63Arr[i] >= 0.5 || r4_10Arr[i] >= 5.5) &&
+          steadyOk
+        ) {
+          modeBRaw[i] = 1;
+        }
+      }
+      const isModeBArr = persistFilter(modeBRaw, MODE_B_MIN_RUN, 2);
+
+      // 3.5-3.7 Fountain, Nocturnal Insect, Cicada & AC/Trk + Primary Human-Readable Tags
+      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, fntRecov = 0, peakDelta4k = 0;
+      let pumpTotal = 0, fountainTotal = 0, fountainActiveTotal = 0, rainTotal = 0, domCleanMins = 0;
+
+      for (let i = 0; i < nRows; i++) {
+        const r = rows[i];
+        const l = r.l90;
+        const isRain = isRainArr[i] === 1;
+        const isPump = isPumpArr[i] === 1;
+        const isModeA = isModeAArr[i] === 1;
+        const isModeB = isModeBArr[i] === 1;
+        const isBurner = isModeA || isModeB;
+        const isFountain = dl10kArr[i] >= 2.0 && !isPump && !isRain && !isModeA && !isModeB;
+        const isInsect = !isRain && (
+          dl16kArr[i] >= 10.0 ||
+          dl20kArr[i] >= 10.0 ||
+          (dl8kArr[i] >= 4.0 && (l[21] - l[18]) >= 3.0)
+        );
+        const isCicada = !isPump && !isRain && (l[17] > l[18] + 1.5) && (l3k15Arr[i] > -70.0);
+        const isHeavyAc = !isPump && !isRain && (l63Arr[i] > -65.0) && (l250Arr[i] > -74.0);
+        const isDiesel = !isPump && !isRain && (l63Arr[i] > -62.0) && (l250Arr[i] < -76.0) && (d4kArr[i] > 6.5);
 
         // Tag recurring Saturday 08:30-13:00 DOMESTIC_CLEANING_WINDOW (local timestamp from CSV)
         const tsStr = String(r.ts || "");
@@ -1098,195 +1249,125 @@
           if (dow === 6 && hm >= "08:30" && hm <= "13:00") domClean = true;
         }
 
-        r.prom4k = prom4k;
-        r.d4_25 = d4_25;
-        r.d2_25 = d2_25;
-        r.v3Alert = false;
-        r.v3Mode = "none";
+        r.v3Alert = isBurner;
+        r.v3Mode = isModeA ? "simmer_mid" : (isModeB ? "high_fire" : "none");
         r.domCleanWin = domClean;
         r.hnRain = isRain;
-        r.hnSpray = isSpray;
-        r.hnWater = isRain || isSpray || isWaterBroad;
+        r.hnPump = isPump;
+        r.hnFountain = isFountain;
+        r.hnWater = isRain || isFountain;
         r.hnCicada = isCicada;
         r.hnAc = isHeavyAc;
         r.hnDiesel = isDiesel;
         r.hnInsect = isInsect;
-      }
 
-      // Causal 5-min trailing median helper matching pandas rolling(5, min_periods=3).median()
-      const causalMed5 = (arr) => {
-        const out = new Float64Array(nRows);
-        out.fill(NaN);
-        const buf = [];
-        for (let i = 0; i < nRows; i++) {
-          const s = Math.max(0, i - 4);
-          const len = i - s + 1;
-          if (len < 3) continue;
-          buf.length = 0;
-          for (let k = s; k <= i; k++) {
-            const v = arr[k];
-            if (Number.isFinite(v)) buf.push(v);
-          }
-          if (buf.length < 3) continue;
-          buf.sort((a, b) => a - b);
-          const m = buf.length >> 1;
-          out[i] = (buf.length & 1) ? buf[m] : 0.5 * (buf[m - 1] + buf[m]);
-        }
-        return out;
-      };
+        if (domClean) domCleanMins++;
+        if (isPump) pumpTotal++;
+        if (isRain) rainTotal++;
+        if (isFountain) fountainTotal++;
+        if (isFountain || (isBurner && dl10kArr[i] >= 2.0)) fountainActiveTotal++;
 
-      const s4 = causalMed5(ref4k);
-      const s2 = causalMed5(ref2k);
-      const s16 = causalMed5(ref1k6);
-      const s63 = causalMed5(ref6k3);
-      const s10 = causalMed5(ref10k);
-      const sCr4 = causalMed5(cr4Arr);
-
-      for (let i = 0; i < nRows; i++) {
-        if (hardRej[i] || !clean10kArr[i] || !lfOkArr[i]) continue;
-        if (!Number.isFinite(s4[i]) || !Number.isFinite(s2[i]) || !Number.isFinite(s16[i]) || !Number.isFinite(s63[i]) || !Number.isFinite(s10[i]) || !Number.isFinite(sCr4[i])) continue;
-        if (
-          s4[i] >= -81.6 && s2[i] >= -83.3 &&
-          (s4[i] - s10[i]) >= 3.0 && (s2[i] - s10[i]) >= 1.5 &&
-          (s4[i] - s16[i]) >= 1.2 && (s4[i] - s2[i]) >= 0.8 &&
-          sCr4[i] <= 6.0
-        ) {
-          rawBBroad[i] = 1;
-        }
-        if (
-          s4[i] >= -77.5 && s2[i] >= -83.1 &&
-          (s4[i] - s10[i]) >= 5.5 && (s4[i] - s63[i]) >= 1.8 &&
-          sCr4[i] <= 5.5
-        ) {
-          rawBRoar[i] = 1;
-        }
-      }
-
-      const applyGapPersist = (rawMask, minHits) => {
-        const out = new Uint8Array(nRows);
-        const idxs = [];
-        for (let i = 0; i < nRows; i++) if (rawMask[i]) idxs.push(i);
-        if (!idxs.length) return out;
-        const groups = [[idxs[0]]];
-        for (let k = 1; k < idxs.length; k++) {
-          const idxNow = idxs[k];
-          const prevI = groups[groups.length - 1][groups[groups.length - 1].length - 1];
-          const dtMin = (rows[idxNow].tMs - rows[prevI].tMs) / 60000;
-          let hasHardBetween = false;
-          for (let j = prevI + 1; j < idxNow; j++) {
-            if (hardRej[j]) { hasHardBetween = true; break; }
-          }
-          if (dtMin <= 3.1 && !hasHardBetween) {
-            groups[groups.length - 1].push(idxNow);
-          } else {
-            groups.push([idxNow]);
-          }
-        }
-        for (const g of groups) {
-          if (g.length >= minHits) {
-            for (const iG of g) out[iG] = 1;
-          }
-        }
-        return out;
-      };
-
-      const rawAB = new Uint8Array(nRows);
-      for (let i = 0; i < nRows; i++) rawAB[i] = (rawA[i] || rawBPeak[i]) ? 1 : 0;
-
-      const alAB = applyGapPersist(rawAB, 3);
-      const alBroad = applyGapPersist(rawBBroad, 6);
-      const alRoar = applyGapPersist(rawBRoar, 7);
-
-      for (let i = 0; i < nRows; i++) {
-        if (alAB[i] || alBroad[i] || alRoar[i]) {
-          rows[i].v3Alert = true;
-          const isHighFire = (alAB[i] && rawBPeak[i]) || alRoar[i] || (alBroad[i] && !(alAB[i] && rawA[i]));
-          rows[i].v3Mode = isHighFire ? "high_fire" : "simmer_mid";
-        }
-      }
-
-      // Assign primary human-readable class tag + summary counters
-      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, peakDelta4k = 0, domCleanMins = 0;
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-        if (r.domCleanWin) domCleanMins++;
-        if (r.v3Alert) {
+        if (isBurner) {
           v3Total++;
-          if (r.v3Mode === "high_fire") {
-            v3ModeB++;
-            r.clsKind = "mode_b";
-            r.clsTag = "TARGET: Burner Mode B (High-Fire / Broad)";
-          } else {
+          if (dl10kArr[i] >= 2.0) fntRecov++;
+          if (isModeA) {
             v3ModeA++;
             r.clsKind = "mode_a";
-            r.clsTag = "TARGET: Burner Mode A (2k+4k)";
+            r.clsTag = dl10kArr[i] >= 2.0
+              ? "TARGET: Burner Mode A (2k+4k · Fnt-Recov)"
+              : "TARGET: Burner Mode A (2k+4k)";
+          } else {
+            v3ModeB++;
+            r.clsKind = "mode_b";
+            r.clsTag = dl10kArr[i] >= 2.0
+              ? "TARGET: Burner Mode B (High-Fire · Fnt-Recov)"
+              : "TARGET: Burner Mode B (High-Fire / Broad)";
           }
-          const d4q = r.l90[18] - quiet[18];
-          if (d4q > peakDelta4k) peakDelta4k = d4q;
-        } else if (r.hnRain) {
-          r.clsKind = "water"; r.clsTag = "Filtered: Heavy Rain";
-        } else if (r.hnSpray) {
-          r.clsKind = "water"; r.clsTag = "Filtered: Water Spray";
-        } else if (r.hnCicada) {
-          r.clsKind = "cicada"; r.clsTag = "Filtered: Cicada / Bird 3.15k";
-        } else if (r.hnAc) {
-          r.clsKind = "ac"; r.clsTag = "Filtered: Heavy AC Condenser";
-        } else if (r.hnDiesel) {
-          r.clsKind = "ac"; r.clsTag = "Filtered: Diesel Truck";
-        } else if (r.hnWater) {
-          r.clsKind = "water"; r.clsTag = "Filtered: Water / Overflow Basin";
-        } else if (r.hnInsect) {
-          r.clsKind = "insect"; r.clsTag = "Filtered: Night Insects (8k/16k)";
+          if (dl4kArr[i] > peakDelta4k) peakDelta4k = dl4kArr[i];
+        } else if (isRain) {
+          r.clsKind = "rain"; r.clsTag = "Filtered: ฝนตกหนัก / ฉีดน้ำ (Rain/Spray)";
+        } else if (isPump) {
+          r.clsKind = "pump"; r.clsTag = "Filtered: ปั๊มน้ำบ้านตนเอง (Own Pump)";
+        } else if (isCicada) {
+          r.clsKind = "cicada"; r.clsTag = "Filtered: จั๊กจั่น / นก (3.15k)";
+        } else if (isHeavyAc) {
+          r.clsKind = "ac"; r.clsTag = "Filtered: คอยล์ร้อนแอร์ (Heavy AC)";
+        } else if (isDiesel) {
+          r.clsKind = "ac"; r.clsTag = "Filtered: รถดีเซล (Diesel Truck)";
+        } else if (isFountain) {
+          r.clsKind = "fountain"; r.clsTag = "Filtered: น้ำพุบ่อปลา / Masking (Fountain)";
+        } else if (isInsect) {
+          r.clsKind = "insect"; r.clsTag = "Filtered: แมลงกลางคืน (8k / 16–20k)";
         } else {
           r.clsKind = "ambient"; r.clsTag = "Ambient / Quiet";
         }
       }
-      const v3Stats = { total: v3Total, modeA: v3ModeA, modeB: v3ModeB, peakDelta4k, domCleanMins };
 
-      // Client-side Broadband Placement QA (6.3 + 10 + 12.5 kHz, runs >= 10 min, excludes v3Alert)
-      let qaTotal = 0, qaLongest = 0, qaBestStart = -1, qaBestEnd = -1;
-      if (hasValidFloor) {
-        const isMask = new Uint8Array(rows.length);
-        for (let i = 0; i < rows.length; i++) {
-          if (rows[i].v3Alert) continue;
-          const sh = (rows[i].gain - refGain) + rows[i].cal;
-          const ex6k3 = rows[i].l90[20] - (baseFloor[20] + sh);
-          const ex10k = rows[i].l90[22] - (baseFloor[22] + sh);
-          const ex12k5 = rows[i].l90[23] - (baseFloor[23] + sh);
-          const minHf = Math.min(ex10k, ex12k5);
-          if ((ex6k3 >= 4.0 && minHf > 4.0) || (ex6k3 > 8.0 && minHf > 2.5)) {
-            isMask[i] = 1;
-          }
-        }
-        let runS = -1;
-        const finishRun = (s, e) => {
-          const len = e - s + 1;
-          if (len >= 10) {
-            qaTotal += len;
-            if (len > qaLongest) { qaLongest = len; qaBestStart = s; qaBestEnd = e; }
-          }
-        };
-        for (let i = 0; i < rows.length; i++) {
-          if (isMask[i]) {
-            if (runS < 0) runS = i;
-            else if ((rows[i].tMs - rows[i - 1].tMs) > 3.5 * 60000) {
-              finishRun(runS, i - 1);
-              runS = i;
+      // Compute continuous Own-Pump runs (bridging <= 3-min dips) for Placement QA
+      let pumpLongestMin = 0, pumpBestStart = -1, pumpBestEnd = -1;
+      const pumpRuns20 = [];
+      {
+        const pIdxs = [];
+        for (let i = 0; i < nRows; i++) if (isPumpArr[i]) pIdxs.push(i);
+        if (pIdxs.length) {
+          let gs = pIdxs[0], ge = pIdxs[0], gCnt = 1;
+          const flushPumpRun = (s, e, cnt) => {
+            if (cnt > pumpLongestMin) {
+              pumpLongestMin = cnt;
+              pumpBestStart = s;
+              pumpBestEnd = e;
             }
-          } else if (runS >= 0) {
-            finishRun(runS, i - 1);
-            runS = -1;
+            if (cnt >= 20) {
+              pumpRuns20.push({ range: `${fmtHm(rows[s].tMs)}–${fmtHm(rows[e].tMs)}`, min: cnt });
+            }
+          };
+          for (let k = 1; k < pIdxs.length; k++) {
+            const cur = pIdxs[k];
+            const prev = pIdxs[k - 1];
+            const dtMin = (rows[cur].tMs - rows[prev].tMs) / 60000;
+            if ((cur - prev - 1) <= 3 && dtMin <= 4.5) {
+              ge = cur;
+              gCnt++;
+            } else {
+              flushPumpRun(gs, ge, gCnt);
+              gs = cur; ge = cur; gCnt = 1;
+            }
           }
+          flushPumpRun(gs, ge, gCnt);
         }
-        if (runS >= 0) finishRun(runS, rows.length - 1);
       }
+
+      const fountainPct = nRows ? (fountainActiveTotal * 100) / nRows : 0;
+      const v3Stats = {
+        total: v3Total,
+        modeA: v3ModeA,
+        modeB: v3ModeB,
+        fntRecov,
+        peakDelta4k,
+        pumpTotal,
+        pumpLongestMin,
+        pumpLongestRange: pumpBestStart >= 0 ? `${fmtHm(rows[pumpBestStart].tMs)}–${fmtHm(rows[pumpBestEnd].tMs)}` : "",
+        pumpRuns20,
+        fountainTotal,
+        fountainActiveTotal,
+        fountainPct,
+        rainTotal,
+        domCleanMins,
+      };
+
       const qa = {
-        valid: hasValidFloor,
-        totalMin: qaTotal,
-        pct: rows.length ? (qaTotal * 100) / rows.length : 0,
-        longestMin: qaLongest,
-        longestRange: qaBestStart >= 0 ? `${fmtHm(rows[qaBestStart].tMs)}–${fmtHm(rows[qaBestEnd].tMs)}` : "",
-        warn: qaLongest >= 10,
+        valid: true,
+        pumpWarn: pumpLongestMin >= 20,
+        pumpTotal,
+        pumpLongestMin,
+        pumpLongestRange: v3Stats.pumpLongestRange,
+        pumpRuns20,
+        fountainWarn: fountainActiveTotal >= 15 && (fountainPct >= 10.0 || fntRecov > 0),
+        fountainTotal: fountainActiveTotal,
+        fountainOnlyTotal: fountainTotal,
+        fountainPct,
+        fntRecov,
+        warn: pumpLongestMin >= 20 || (fountainActiveTotal >= 15 && (fountainPct >= 10.0 || fntRecov > 0)),
       };
 
       // Battery Runtime Forecast from trailing continuous segment (up to 3 hours)
@@ -1344,6 +1425,7 @@
       const partsA = [];
       if (v3Stats.total > 0) {
         partsA.push(`A:${v3Stats.modeA}m B:${v3Stats.modeB}m`);
+        partsA.push(`Fnt-Recov: ${v3Stats.fntRecov}m`);
         partsA.push(`Δ4k +${v3Stats.peakDelta4k.toFixed(1)}dB`);
       } else {
         partsA.push("0 confirmed burner");
@@ -1371,32 +1453,54 @@
       $("s-bat").textContent = batSub;
 
       const kEnv = $("kpi-env");
-      const envWarn = qa.warn || (Number.isFinite(rhMax) && rhMax >= 85) || clips > 0;
+      const envWarn = qa.pumpWarn || qa.fountainWarn || (Number.isFinite(rhMax) && rhMax >= 85) || clips > 0;
       kEnv.className = "kpi " + (envWarn ? "warn" : "ok");
       $("v-env").textContent = Number.isFinite(tMin) ? `${tMin.toFixed(1)}–${tMax.toFixed(1)} °C` : "N/A";
       const envParts = [];
       if (Number.isFinite(rhMin)) envParts.push(`RH ${rhMin.toFixed(0)}–${rhMax.toFixed(0)}%${rhMax >= 85 ? "!" : ""}`);
-      if (qa.valid) envParts.push(qa.warn ? `QA: Mask ${qa.totalMin}m` : "QA: OK");
+      if (qa.pumpWarn) envParts.push(`Pump: ${qa.pumpTotal}m`);
+      if (qa.fountainWarn) envParts.push(`Fnt: ${qa.fountainTotal}m`);
+      if (!qa.pumpWarn && !qa.fountainWarn) envParts.push("QA: OK");
       if (clips > 0) envParts.push(`Clips: ${clips}`);
       $("s-env").textContent = envParts.length ? envParts.join(" · ") : "No SHTC3 data";
 
       const qaBanner = $("qa-banner");
-      const bannerParts = [];
-      if (qa.warn) {
-        bannerParts.push(
-          `<strong>Placement QA Warning — Local HF / Water Masking (${qa.totalMin} min, ${qa.pct.toFixed(1)}%):</strong> ` +
-          `พบเสียงซ่าความถี่สูงต่อเนื่องช่วง <strong>${qa.longestRange}</strong> (${qa.longestMin} min) — ควรตรวจสอบอ่างน้ำล้น/แหล่งน้ำใกล้ไมค์เพื่อไม่ให้กลบเสียงเตาฟู่ระดับอ่อน`
+      const bannerHtml = [];
+      const bannerPlain = [];
+      if (qa.pumpWarn) {
+        const runSummary = qa.pumpRuns20.length > 1
+          ? qa.pumpRuns20.map((x) => `${x.range} (${x.min} min)`).join(", ")
+          : `${qa.pumpLongestRange} (${qa.pumpLongestMin} min)`;
+        bannerHtml.push(
+          `<strong>Placement QA — Own Water Pump (${qa.pumpTotal} min):</strong> ` +
+          `พบปั๊มน้ำบ้านตนเองทำงานต่อเนื่องช่วง <strong>${runSummary}</strong> — คัดแยกออกจากเตาฟู่แล้ว แต่ระดับพื้นเสียง 4 kHz อาจกลบเตาฟู่ไฟอ่อนในช่วงดังกล่าว`
+        );
+        bannerPlain.push(
+          `Placement QA — Own Water Pump (${qa.pumpTotal} min): พบปั๊มน้ำบ้านตนเองทำงานต่อเนื่องช่วง ${runSummary} — คัดแยกออกจากเตาฟู่แล้ว แต่พื้นเสียง 4 kHz อาจกลบเตาฟู่ไฟอ่อนในช่วงดังกล่าว`
+        );
+      }
+      if (qa.fountainWarn) {
+        bannerHtml.push(
+          `<strong>Fountain Masking:</strong> ` +
+          `น้ำพุบ่อปลาทำงาน <strong>${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%)</strong> — ใช้โหมด Fountain-Aware กู้คืนสัญญาณเตาฟู่ได้ <strong>${qa.fntRecov} min</strong>`
+        );
+        bannerPlain.push(
+          `Fountain Masking: น้ำพุบ่อปลาทำงาน ${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%) — ใช้โหมด Fountain-Aware กู้คืนสัญญาณเตาฟู่ได้ ${qa.fntRecov} min`
         );
       }
       if (v3Stats.domCleanMins > 0) {
-        bannerParts.push(
+        bannerHtml.push(
           `<strong>DOMESTIC_CLEANING_WINDOW (Sat 08:30–13:00 · ${v3Stats.domCleanMins} min):</strong> ` +
           `วันเสาร์ช่วงเช้า–เที่ยงมีแม่บ้านทำความสะอาด (อาจมีเสียงปั๊มน้ำ/ฉีดน้ำล้างลาน/อุปกรณ์บ้านปะปน — ใช้สำหรับอ้างอิงบริบทและห้ามนำไปจูนเกณฑ์เตาฟู่)`
         );
+        bannerPlain.push(
+          `DOMESTIC_CLEANING_WINDOW (Sat 08:30–13:00 · ${v3Stats.domCleanMins} min): วันเสาร์ช่วงเช้า–เที่ยงมีแม่บ้านทำความสะอาด (ใช้สำหรับอ้างอิงบริบทเท่านั้น)`
+        );
       }
-      if (bannerParts.length > 0) {
+      parsed.qaBannerPlain = bannerPlain;
+      if (bannerHtml.length > 0) {
         qaBanner.hidden = false;
-        qaBanner.innerHTML = bannerParts.join("<br>");
+        qaBanner.innerHTML = bannerHtml.join("<br>");
       } else {
         qaBanner.hidden = true;
       }
@@ -1446,7 +1550,7 @@
       const ctx = canvas.getContext("2d");
       const W = canvas.width, H = canvas.height;
       // Same padL / padR as Delta L90 and L90 so 00:00..24:00 align pixel-for-pixel vertically!
-      const padL = 52, padR = 54, padT = 8, padB = 24;
+      const padL = 66, padR = 54, padT = 8, padB = 24;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const { rows, quiet } = parsed;
       const dark = matchMedia("(prefers-color-scheme: dark)").matches;
@@ -1458,12 +1562,14 @@
       const span = t1 - t0;
 
       const lanes = [
-        { short: "Mode A", color: "#dc2626", bg: dark ? "rgba(220,38,38,0.12)" : "#fef2f2", test: (r) => r.v3Alert && r.v3Mode === "simmer_mid" },
-        { short: "Mode B", color: "#f97316", bg: dark ? "rgba(249,115,22,0.12)" : "#fff7ed", test: (r) => r.v3Alert && r.v3Mode === "high_fire" },
-        { short: "Water",  color: "#0ea5e9", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnWater },
-        { short: "Cicada", color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
-        { short: "AC/Trk", color: "#8b5cf6", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && (r.hnAc || r.hnDiesel) },
-        { short: "Insect", color: "#ec4899", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnInsect },
+        { short: "Mode A",     color: "#dc2626", bg: dark ? "rgba(220,38,38,0.12)" : "#fef2f2", test: (r) => r.v3Alert && r.v3Mode === "simmer_mid" },
+        { short: "Mode B",     color: "#f97316", bg: dark ? "rgba(249,115,22,0.12)" : "#fff7ed", test: (r) => r.v3Alert && r.v3Mode === "high_fire" },
+        { short: "Pump",       color: "#22d3ee", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnPump },
+        { short: "Fountain",   color: "#3b82f6", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnFountain },
+        { short: "Rain/Spray", color: "#6366f1", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnRain },
+        { short: "Cicada",     color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
+        { short: "AC/Trk",     color: "#94a3b8", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && (r.hnAc || r.hnDiesel) },
+        { short: "Insect",     color: "#ec4899", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnInsect },
       ];
       const laneH = plotH / lanes.length;
 
@@ -1572,7 +1678,7 @@
     function drawSpectrogram(canvas, tipEl, parsed, isDelta) {
       const ctx = canvas.getContext("2d");
       const W = canvas.width, H = canvas.height;
-      const padL = 52, padR = 54, padT = isDelta ? 24 : 10, padB = 26;
+      const padL = 66, padR = 54, padT = isDelta ? 24 : 10, padB = 26;
       const plotW = W - padL - padR;
       const plotH = H - padT - padB;
       const { rows, nBands, quiet } = parsed;
@@ -1626,14 +1732,16 @@
             ctx.fillStyle = "#38bdf8";
             ctx.fillRect(x, 3, Math.max(w, 3.0), 6);
           } else if (!r.v3Alert && r.clsKind !== "ambient") {
-            ctx.fillStyle = r.clsKind === "water" ? "#0ea5e9"
+            ctx.fillStyle = r.clsKind === "pump" ? "#22d3ee"
+              : r.clsKind === "fountain" ? "#3b82f6"
+              : r.clsKind === "rain" ? "#6366f1"
               : r.clsKind === "cicada" ? "#eab308"
-              : r.clsKind === "ac" ? "#8b5cf6" : "#ec4899";
+              : r.clsKind === "ac" ? "#94a3b8" : "#ec4899";
             ctx.globalAlpha = 0.65;
             ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
             ctx.globalAlpha = 1.0;
           }
-          // Bottom sub-strip (y=11..21): Confirmed Burner v3.2 (Dark Red = Mode A, Orange = Mode B)
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.3 (Dark Red = Mode A, Orange = Mode B)
           if (r.v3Alert) {
             ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
             ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
@@ -1887,7 +1995,7 @@
     function drawEnvTrend(canvas, parsed) {
       const ctx = canvas.getContext("2d");
       const W = canvas.width, H = canvas.height;
-      const padL = 52, padR = 54, padT = 14, padB = 26;
+      const padL = 66, padR = 54, padT = 14, padB = 26;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const { rows } = parsed;
       const dark = matchMedia("(prefers-color-scheme: dark)").matches;
@@ -1999,12 +2107,13 @@
       const pad = 24;
       const headerH = 56;
       const kpiH = 88;
-      const qaH = hasQa ? 42 : 0;
+      const qaLines = hasQa ? (currentData.qaBannerPlain || [$("qa-banner").textContent]) : [];
+      const qaH = hasQa ? (16 + qaLines.length * 20) : 0;
       const gap = 16;
       const secHead = 26;
 
       const panels = [
-        { title: "Event Classification Swimlane (Classifier v3.2 SSoT)", meta: "Red=Mode A · Orange=Mode B · Blue=Rain/Water · Yellow=Cicada · Purple=AC/Diesel · Pink=Insects", cv: $("cv-swim") },
+        { title: "Event Classification Swimlane (Classifier v3.3 SSoT)", meta: "Red=Mode A · Orange=Mode B · Cyan=Pump · Blue=Fountain · Indigo=Rain/Spray · Yellow=Cicada · Slate=AC/Trk · Pink=Insect", cv: $("cv-swim") },
         { title: "Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence", meta: $("meta-delta").textContent, cv: $("cv-delta") },
       ];
       if (hasSlice) {
@@ -2039,7 +2148,7 @@
       // 4 KPI Cards
       const kpiDefs = [
         { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.2)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.3)", v: $("v-alert").textContent, s: $("s-alert").textContent },
         { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
         { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
       ];
@@ -2062,7 +2171,7 @@
         ctx.fillText(k.v, x + 12, y + 31);
         ctx.fillStyle = dark ? "#8b949e" : "#59636e";
         ctx.font = "11.5px system-ui, sans-serif";
-        ctx.fillText(k.s.slice(0, 44), x + 12, y + 62);
+        ctx.fillText(k.s.slice(0, 48), x + 12, y + 62);
       });
       y += kpiH + gap;
 
@@ -2073,7 +2182,9 @@
         ctx.fillRect(pad, y, 4, qaH);
         ctx.fillStyle = dark ? "#fde68a" : "#78350f";
         ctx.font = "bold 12.5px system-ui, sans-serif";
-        ctx.fillText($("qa-banner").textContent.slice(0, 145), pad + 14, y + 13);
+        qaLines.forEach((line, li) => {
+          ctx.fillText(line.slice(0, 148), pad + 14, y + 10 + li * 20);
+        });
         y += qaH + gap;
       }
 
