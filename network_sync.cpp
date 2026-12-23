@@ -442,6 +442,7 @@ bool queryServerFileBytes(HTTPClient &http,
       Serial.printf("[Sync] GET %s HTTP=%d tls_err=%d (%s)\n", filename, code, err_code, tls_err);
     }
     if (code >= 400 && code < 500 && code != 408 && code != 429) {
+      resetBatchConnection(http, tls_client);
       return false;  // Permanent client/auth error
     }
     // Transient socket/TLS/5xx failure: drop socket and reconnect cleanly
@@ -490,6 +491,7 @@ bool uploadSingleCsvFile(HTTPClient &http,
       return false;
     }
     if (nread == 0) {
+      updateSyncedCache(finfo.name, offset);
       break;
     }
 
@@ -547,6 +549,7 @@ bool uploadSingleCsvFile(HTTPClient &http,
           break;
         }
       } else {
+        resetBatchConnection(http, tls_client);
         return false;
       }
     } else if ((post_code < 0 || post_code == 408 || post_code == 429 || post_code >= 500) &&
@@ -994,9 +997,9 @@ void NetworkSync_Poll() {
       } else if ((now_ms - s_wifi_state_ts_ms) >= WIFI_CONNECT_TIMEOUT_MS) {
         RtcTime_OnWifiDisconnected();
         powerDownWifiRadio();
-        // If battery-saving W:SLP mode cannot reach Wi-Fi after 2 attempts during batch sync,
+        // If battery-saving W:SLP mode cannot reach Wi-Fi after 2 attempts (batch sync or 24h NTP),
         // sleep until next scheduled cycle instead of draining the 18650 endlessly.
-        if (s_http_task_handle == nullptr && s_batch_enabled && s_batch_pending.load(std::memory_order_relaxed)) {
+        if (s_http_task_handle == nullptr && s_batch_enabled) {
           const uint8_t fails = static_cast<uint8_t>(s_batch_fail_streak.fetch_add(1U, std::memory_order_relaxed) + 1U);
           if (fails >= 2U) {
             s_batch_pending.store(false, std::memory_order_release);
