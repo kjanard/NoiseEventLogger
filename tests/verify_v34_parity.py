@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
-Classifier v3.3 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
+Classifier v3.4 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
 
 Runs both the browser JavaScript classifier (via Node.js VM sandbox) and the Python
-RuleBasedTwinPeakClassifier on the 7 validation CSV logs (2026-12-14..21) and asserts
-100% row-by-row and count parity across:
-  - Quiet Baseline window & band levels
-  - Mode A, Mode B, Fnt-Recov, Own Pump, Fountain, Rain/Spray, Cicada, AC/Trk, Insect
+RuleBasedTwinPeakClassifier across all daily CSV logs in logs/*.csv (or CLI-specified files)
+and asserts 100.00% row-by-row and count parity across:
+  - Quiet Baseline window & all band levels
+  - Mode A (including v3.4 Night Quiet 21:00-05:59 branch), Mode B, Fnt-Recov,
+    Own Pump, Fountain, Rain/Spray, Cicada, AC/Trk, Insect
+  - Regression assertions: 2026-12-22.csv = 36m Mode A (22:06-23:04), 0 FP elsewhere,
+    and 0 regressions across all other 23 historical logs.
 """
 
 from __future__ import annotations
@@ -30,15 +33,33 @@ from acoustic_classifier import (  # noqa: E402
     compute_v33_quiet_baseline,
 )
 
-DEFAULT_FILES = [
-    "2026-12-14.csv",
-    "2026-12-15.csv",
-    "2026-12-17.csv",
-    "2026-12-18.csv",
-    "2026-12-19.csv",
-    "2026-12-20.csv",
-    "2026-12-21.csv",
-]
+# Expected v3.4 SSoT (Mode A, Mode B) minutes across the 24-day historical regression suite
+EXPECTED_MODE_AB: dict[str, tuple[int, int]] = {
+    "2026-11-28.csv": (0, 0),
+    "2026-11-29.csv": (62, 0),
+    "2026-12-01.csv": (176, 0),
+    "2026-12-02.csv": (0, 0),
+    "2026-12-03.csv": (11, 0),
+    "2026-12-04.csv": (0, 0),
+    "2026-12-05.csv": (0, 0),
+    "2026-12-06.csv": (50, 8),
+    "2026-12-08.csv": (9, 14),
+    "2026-12-09.csv": (0, 3),
+    "2026-12-10.csv": (26, 19),
+    "2026-12-11.csv": (27, 18),
+    "2026-12-12.csv": (0, 13),
+    "2026-12-13.csv": (0, 10),
+    "2026-12-14.csv": (147, 5),
+    "2026-12-15.csv": (14, 4),
+    "2026-12-16.csv": (0, 8),
+    "2026-12-17.csv": (0, 0),
+    "2026-12-18.csv": (90, 19),
+    "2026-12-19.csv": (200, 31),
+    "2026-12-20.csv": (0, 30),
+    "2026-12-21.csv": (0, 4),
+    "2026-12-22.csv": (36, 0),
+    "2026-12-23.csv": (0, 0),
+}
 
 NODE_HARNESS = r"""
 const fs = require("fs");
@@ -61,7 +82,7 @@ const sandbox = {
   matchMedia: () => ({ matches: true, addEventListener: () => {} }),
   fetch: async () => ({ ok: false, status: 500 }),
   console, Math, Date, Number, String, Array, Object, Set, Map,
-  Float64Array, Float32Array, Uint8Array, Int32Array,
+  Float64Array, Float32Array, Uint8Array, Int32Array, Int16Array,
   isNaN, isFinite, parseInt, parseFloat, encodeURIComponent,
 };
 const testable = jsCode.replace(
@@ -137,6 +158,7 @@ def run_python_classifier(csv_path: Path) -> dict:
     alerts = det["hf_alert"].to_numpy(dtype=bool)
     return {
         "nRows": len(df),
+        "tsHm": df["ts_dt"].dt.strftime("%H:%M").tolist(),
         "quietLabel": quiet_label,
         "quiet": quiet_vec.tolist(),
         "modeA": det["is_mode_a"].astype(int).tolist(),
@@ -154,10 +176,14 @@ def run_python_classifier(csv_path: Path) -> dict:
     }
 
 
-def main() -> int:
-    csv_paths = [REPO_ROOT / "logs" / name for name in DEFAULT_FILES if (REPO_ROOT / "logs" / name).exists()]
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if args:
+        csv_paths = [Path(a).resolve() for a in args if Path(a).exists()]
+    else:
+        csv_paths = sorted((REPO_ROOT / "logs").glob("*.csv"))
     if not csv_paths:
-        print("[FAIL] No validation CSV files found in logs/", file=sys.stderr)
+        print("[FAIL] No CSV files found in logs/", file=sys.stderr)
         return 1
 
     proc = subprocess.run(
@@ -174,14 +200,17 @@ def main() -> int:
     js_results = json.loads(proc.stdout)
     fields = ["modeA", "modeB", "fntRecov", "pump", "fountain", "rain", "cicada", "ac", "insect"]
     all_ok = True
+    total_rows = 0
+    total_diffs = 0
 
-    header = f"{'File':<16} {'Rows':>5} {'Quiet':<13} {'ModeA':>6} {'ModeB':>6} {'FntRc':>6} {'Pump':>5} {'Fnt':>5} {'Rain':>5} {'Diffs':>6}"
+    header = f"{'File':<16} {'Rows':>5} {'Quiet':<13} {'ModeA':>6} {'ModeB':>6} {'FntRc':>6} {'Pump':>5} {'Fnt':>5} {'Rain':>5} {'Diffs':>6} {'Reg':>4}"
     print(header)
     print("-" * len(header))
 
     for p in csv_paths:
         js_r = js_results[str(p)]
         py_r = run_python_classifier(p)
+        total_rows += py_r["nRows"]
         diffs = 0
         if js_r["nRows"] != py_r["nRows"]:
             diffs += abs(js_r["nRows"] - py_r["nRows"])
@@ -197,18 +226,45 @@ def main() -> int:
             if mism > 0:
                 print(f"  [MISMATCH] {p.name} {k}: JS={sum(js_r[k])}m PY={sum(py_r[k])}m row_diffs={mism}")
                 diffs += mism
+
+        ma, mb = sum(py_r["modeA"]), sum(py_r["modeB"])
+        reg_str = "-"
+        if p.name in EXPECTED_MODE_AB:
+            exp_a, exp_b = EXPECTED_MODE_AB[p.name]
+            if ma == exp_a and mb == exp_b:
+                reg_str = "OK"
+            else:
+                reg_str = "FAIL"
+                print(f"  [REGRESSION] {p.name}: expected ModeA/B={exp_a}/{exp_b}, got {ma}/{mb}")
+                all_ok = False
+
+        if p.name == "2026-12-22.csv":
+            outside = sum(
+                1
+                for hm, flag in zip(py_r["tsHm"], py_r["modeA"])
+                if flag and (hm < "22:06" or hm > "23:04")
+            )
+            if outside > 0 or ma != 36 or mb != 0:
+                print(f"  [REGRESSION] 2026-12-22.csv night window check failed: ma={ma}, mb={mb}, outside={outside}")
+                reg_str = "FAIL"
+                all_ok = False
+
         if diffs > 0:
             all_ok = False
+        total_diffs += diffs
         print(
             f"{p.name:<16} {py_r['nRows']:>5} {py_r['quietLabel']:<13} "
-            f"{sum(py_r['modeA']):>5}m {sum(py_r['modeB']):>5}m {sum(py_r['fntRecov']):>5}m "
-            f"{sum(py_r['pump']):>4}m {sum(py_r['fountain']):>4}m {sum(py_r['rain']):>4}m {diffs:>6}"
+            f"{ma:>5}m {mb:>5}m {sum(py_r['fntRecov']):>5}m "
+            f"{sum(py_r['pump']):>4}m {sum(py_r['fountain']):>4}m {sum(py_r['rain']):>4}m {diffs:>6} {reg_str:>4}"
         )
 
     if all_ok:
-        print("\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.3 SSoT parity across all files!")
+        print(
+            f"\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.4 SSoT parity "
+            f"({total_rows:,} rows across {len(csv_paths)} files, {total_diffs} diffs)!"
+        )
         return 0
-    print("\n[FAIL] Parity mismatches detected!", file=sys.stderr)
+    print("\n[FAIL] Parity or regression mismatches detected!", file=sys.stderr)
     return 1
 
 

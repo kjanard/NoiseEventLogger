@@ -455,7 +455,7 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">Burner Target (Classifier v3.3)</div>
+          <div class="label">Burner Target (Classifier v3.4)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
@@ -475,8 +475,8 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Event Classification Swimlane (Classifier v3.3 SSoT)</h2>
-          <span class="meta" id="meta-swim">Fountain-Aware + Own-Pump + Rain-Aware · คลิกแถบเพื่อดูสเปกตรัม</span>
+          <h2>Event Classification Swimlane (Classifier v3.4 SSoT)</h2>
+          <span class="meta" id="meta-swim">Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
         </div>
         <div class="legend-row">
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
@@ -972,7 +972,7 @@
         return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
       };
 
-      // Classifier v3.3 SSoT — 1. Quiet Baseline & Insect Anchoring
+      // Classifier v3.4 SSoT — 1. Quiet Baseline & Insect Anchoring
       // Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insect bursts)
       const nRows = rows.length;
       const win = Math.min(30, nRows);
@@ -1016,7 +1016,7 @@
       const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
       const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
 
-      // Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware)
+      // Classifier v3.4 SSoT (Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A)
       const MODE_B_MIN_RUN = 3;
 
       // Centered 5-row rolling median helper (matches pandas rolling(5, center=True, min_periods=1).median())
@@ -1085,7 +1085,9 @@
       const l250Arr = new Float64Array(nRows);
       const l3k15Arr = new Float64Array(nRows);
       const l4kArr = new Float64Array(nRows);
+      const l5kArr = new Float64Array(nRows);
       const l10kArr = new Float64Array(nRows);
+      const hrArr = new Int16Array(nRows);
 
       for (let i = 0; i < nRows; i++) {
         const r = rows[i];
@@ -1098,7 +1100,12 @@
         l250Arr[i] = l[6] - normShift;
         l3k15Arr[i] = l[17] - normShift;
         l4kArr[i] = l[18] - normShift;
+        l5kArr[i] = l[19] - normShift;
         l10kArr[i] = l[22] - normShift;
+
+        const tsStrHr = String(r.ts || "");
+        const hrParsed = tsStrHr.length >= 13 ? parseInt(tsStrHr.slice(11, 13), 10) : new Date(r.tMs).getHours();
+        hrArr[i] = Number.isFinite(hrParsed) ? hrParsed : -1;
 
         dl1kArr[i] = l[12] - quiet[12];
         dl2kArr[i] = l[15] - quiet[15];
@@ -1183,13 +1190,43 @@
         if (isPumpArr[i]) isRainArr[i] = 0;
       }
 
-      // 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant)
+      // Precompute Heavy A/C & Diesel Truck flags (no circular dependency with Mode A/B)
+      const isHeavyAcArr = new Uint8Array(nRows);
+      const isDieselArr = new Uint8Array(nRows);
+      const isAcTrkArr = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (isPumpArr[i] || isRainArr[i]) continue;
+        const heavyAc = (l63Arr[i] > -65.0) && (l250Arr[i] > -74.0);
+        const diesel = (l63Arr[i] > -62.0) && (l250Arr[i] < -76.0) && (d4kArr[i] > 6.5);
+        if (heavyAc) isHeavyAcArr[i] = 1;
+        if (diesel) isDieselArr[i] = 1;
+        if (heavyAc || diesel) isAcTrkArr[i] = 1;
+      }
+
+      // 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant + v3.4 Night Quiet 21:00-05:59)
       const modeARaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) {
         if (isPumpArr[i] || isRainArr[i]) continue;
+        const hr = hrArr[i];
+        const isNightQuietHr = hr >= 0 && (hr >= 21 || hr < 6);
+        const modeANightQuiet =
+          isNightQuietHr &&
+          !(dl10kArr[i] >= 2.0) &&
+          !isAcTrkArr[i] &&
+          l5kArr[i] <= -84.0 &&
+          l10kArr[i] <= -84.0 &&
+          l4kArr[i] >= -84.5 &&
+          dl4kArr[i] >= 2.5 &&
+          r2_25Arr[i] >= 0.9 &&
+          r4_25Arr[i] >= 1.0 &&
+          r4_5Arr[i] >= 1.2 &&
+          r4_10Arr[i] >= 1.5 &&
+          d2kArr[i] <= 4.5 &&
+          d4kArr[i] <= 5.5;
         const hitA =
           (r2_25Arr[i] >= 0.9 && r4_25Arr[i] >= 2.2 && r4_5Arr[i] >= 0.8 && r4_10Arr[i] >= 0.7 && l4kArr[i] >= -81.5 && d2kArr[i] <= 4.5 && d4kArr[i] <= 6.5) ||
-          (rows[i].alert && r2_25Arr[i] >= 0.4 && r4_25Arr[i] >= 2.0 && r4_5Arr[i] >= 0.8 && d2kArr[i] <= 4.5);
+          (rows[i].alert && r2_25Arr[i] >= 0.4 && r4_25Arr[i] >= 2.0 && r4_5Arr[i] >= 0.8 && d2kArr[i] <= 4.5) ||
+          modeANightQuiet;
         if (hitA) modeARaw[i] = 1;
       }
       const isModeAArr = persistFilter(modeARaw, 4, 3);
@@ -1198,9 +1235,8 @@
       const modeBRaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) {
         if (isPumpArr[i] || isRainArr[i] || isModeAArr[i]) continue;
-        const tsStr = String(rows[i].ts || "");
-        const hr = tsStr.length >= 13 ? parseInt(tsStr.slice(11, 13), 10) : new Date(rows[i].tMs).getHours();
-        const isDawn = Number.isFinite(hr) && hr >= 6 && hr < 8;
+        const hr = hrArr[i];
+        const isDawn = hr >= 6 && hr < 8;
         const steadyOk = isDawn
           ? (d4kArr[i] <= 4.2 && d5kArr[i] <= 4.2 && d4kMed5[i] <= 4.2)
           : ((d4kArr[i] <= 5.5 && d5kArr[i] <= 5.5 && d4kMed5[i] <= 5.2 && d5kMed5[i] <= 5.2) ||
@@ -1236,8 +1272,8 @@
           (dl8kArr[i] >= 4.0 && (l[21] - l[18]) >= 3.0)
         );
         const isCicada = !isPump && !isRain && (l[17] > l[18] + 1.5) && (l3k15Arr[i] > -70.0);
-        const isHeavyAc = !isPump && !isRain && (l63Arr[i] > -65.0) && (l250Arr[i] > -74.0);
-        const isDiesel = !isPump && !isRain && (l63Arr[i] > -62.0) && (l250Arr[i] < -76.0) && (d4kArr[i] > 6.5);
+        const isHeavyAc = isHeavyAcArr[i] === 1;
+        const isDiesel = isDieselArr[i] === 1;
 
         // Tag recurring Saturday 08:30-13:00 DOMESTIC_CLEANING_WINDOW (local timestamp from CSV)
         const tsStr = String(r.ts || "");
@@ -1741,7 +1777,7 @@
             ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
             ctx.globalAlpha = 1.0;
           }
-          // Bottom sub-strip (y=11..21): Confirmed Burner v3.3 (Dark Red = Mode A, Orange = Mode B)
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.4 (Dark Red = Mode A, Orange = Mode B)
           if (r.v3Alert) {
             ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
             ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
@@ -2113,7 +2149,7 @@
       const secHead = 26;
 
       const panels = [
-        { title: "Event Classification Swimlane (Classifier v3.3 SSoT)", meta: "Red=Mode A · Orange=Mode B · Cyan=Pump · Blue=Fountain · Indigo=Rain/Spray · Yellow=Cicada · Slate=AC/Trk · Pink=Insect", cv: $("cv-swim") },
+        { title: "Event Classification Swimlane (Classifier v3.4 SSoT)", meta: "Red=Mode A · Orange=Mode B · Cyan=Pump · Blue=Fountain · Indigo=Rain/Spray · Yellow=Cicada · Slate=AC/Trk · Pink=Insect", cv: $("cv-swim") },
         { title: "Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence", meta: $("meta-delta").textContent, cv: $("cv-delta") },
       ];
       if (hasSlice) {
@@ -2148,7 +2184,7 @@
       // 4 KPI Cards
       const kpiDefs = [
         { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.3)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.4)", v: $("v-alert").textContent, s: $("s-alert").textContent },
         { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
         { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
       ];

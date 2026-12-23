@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.3)
+NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.4)
 
 Decouples acoustic signal classification, indoor/outdoor regime detection,
 quiet-baseline selection (with 15th-percentile insect anchoring), episode
@@ -8,8 +8,8 @@ clustering, confounder rejection, and Placement QA (Own Pump + Fountain Masking)
 from plotting/reporting so a future ML model (e.g., scikit-learn / ONNX / TFLite)
 can plug in cleanly via `AcousticClassifier`.
 
-Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware) maintains 100%
-bit-exact parity with the Web Cloud Viewer (`web/index.html`).
+Classifier v3.4 SSoT (Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A)
+maintains 100% bit-exact parity with the Web Cloud Viewer (`web/index.html`).
 """
 
 from __future__ import annotations
@@ -130,7 +130,7 @@ PERSIST_BROAD_MIN_HITS = 6          # Confirm Mode B2 (Broadband Daytime) when h
 PERSIST_ROAR_MIN_HITS = 7           # Confirm Mode B3 (Sustained Roar) when hits >= 7 minutes
 PERSIST_MAX_GAP_MINS = 2            # Allow up to 2-min gap from passing vehicles (never bridges hard_reject)
 
-# Classifier v3.3 SSoT Constants (Fountain-Aware + Own-Pump + Rain-Aware, 100% parity with web/index.html)
+# Classifier v3.4 SSoT Constants (Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A; 100% parity with web/index.html)
 V33_QUIET_WIN_ROWS = 30             # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3
 V33_INSECT_QUANTILE = 0.15          # Quantile anchor for 8k, 16k, 20k insect-prone bands
 
@@ -172,6 +172,20 @@ V33_MODE_A_DEV_MIN_R2_25_DB = 0.4
 V33_MODE_A_DEV_MIN_R4_25_DB = 2.0
 V33_MODE_A_MIN_RUN = 4
 V33_MODE_A_MAX_GAP = 3
+
+# 3b. Burner Mode A — Night Quiet Branch (v3.4 SSoT: 21:00-05:59 quiet ambient M-shape)
+V34_MODE_A_NQ_START_HR = 21
+V34_MODE_A_NQ_END_HR = 6
+V34_MODE_A_NQ_MAX_5K_DBFS = -84.0
+V34_MODE_A_NQ_MAX_10K_DBFS = -84.0
+V34_MODE_A_NQ_MIN_4K_DBFS = -84.5
+V34_MODE_A_NQ_MIN_DL4K_DB = 2.5
+V34_MODE_A_NQ_MIN_R2_25_DB = 0.9
+V34_MODE_A_NQ_MIN_R4_25_DB = 1.0
+V34_MODE_A_NQ_MIN_R4_5_DB = 1.2
+V34_MODE_A_NQ_MIN_R4_10_DB = 1.5
+V34_MODE_A_NQ_MAX_D2K_DB = 4.5
+V34_MODE_A_NQ_MAX_D4K_DB = 5.5
 
 # 4. Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard, persistFilter(3, 2))
 MODE_B_MIN_RUN = 3
@@ -646,17 +660,18 @@ def _apply_gap_persistence(
 
 
 class RuleBasedTwinPeakClassifier(AcousticClassifier):
-    """Classifier v3.3 SSoT (Fountain-Aware + Own-Pump + Rain-Aware).
+    """Classifier v3.4 SSoT (Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A).
 
     Maintains 100% bit-exact parity with the Web Cloud Viewer (`web/index.html`):
       - Quiet Baseline: lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k)/3
         + 15th-percentile anchoring on insect bands (8k, 16k, 20k).
-      - Priority order: Rain/Spray -> Own Water Pump -> Burner Mode A -> Burner Mode B
+      - Priority order: Rain/Spray -> Own Water Pump -> Precomputed AC/Trk -> Burner Mode A
+        (including v3.4 Night Quiet branch 21:00-05:59) -> Burner Mode B
         (with Dawn Guard 06:00-08:00) -> Fountain -> Non-exclusive Nocturnal Insect,
         plus Cicada & AC/Trk lanes excluding Pump/Rain.
     """
 
-    name: str = "dual_mode_burner_v33"
+    name: str = "dual_mode_burner_v34"
 
     def predict_minutes(
         self,
@@ -764,7 +779,43 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         is_pump = persist_filter(pump_bridge, V33_PUMP_MIN_RUN, V33_PUMP_MAX_GAP)
         is_rain = is_rain & (~is_pump)
 
-        # 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant)
+        # Precompute Heavy A/C & Diesel Truck flags (no circular dependency with Mode A/B)
+        heavy_ac = (~is_pump) & (~is_rain) & (l90_ref[:, 0] > HN_HEAVY_AC_63_DBFS) & (l90_ref[:, 6] > HN_HEAVY_AC_250_DBFS)
+        diesel_truck = (
+            (~is_pump)
+            & (~is_rain)
+            & (l90_ref[:, 0] > HN_DIESEL_63_DBFS)
+            & (l90_ref[:, 6] < HN_DIESEL_250_MAX_DBFS)
+            & (d4k > HN_DIESEL_MIN_CREST_4K_DB)
+        )
+        is_ac_trk = heavy_ac | diesel_truck
+
+        if ts_dt is not None and len(ts_dt) == n_rows:
+            hours = ts_dt.dt.hour.to_numpy(dtype=int)
+            is_dawn = (hours >= V33_MODE_B_DAWN_START_HR) & (hours < V33_MODE_B_DAWN_END_HR)
+            is_night_quiet_hr = (hours >= V34_MODE_A_NQ_START_HR) | (hours < V34_MODE_A_NQ_END_HR)
+        else:
+            is_dawn = np.zeros(n_rows, dtype=bool)
+            is_night_quiet_hr = np.zeros(n_rows, dtype=bool)
+
+        # 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant + v3.4 Night Quiet 21:00-05:59)
+        mode_a_night_quiet = (
+            is_night_quiet_hr
+            & (~is_pump)
+            & (~is_rain)
+            & (~(dl_10k >= V33_FOUNTAIN_MIN_DL10K_DB))
+            & (~is_ac_trk)
+            & (l90_ref[:, 19] <= V34_MODE_A_NQ_MAX_5K_DBFS)
+            & (l90_ref[:, 22] <= V34_MODE_A_NQ_MAX_10K_DBFS)
+            & (l90_ref[:, 18] >= V34_MODE_A_NQ_MIN_4K_DBFS)
+            & (dl_4k >= V34_MODE_A_NQ_MIN_DL4K_DB)
+            & (r2_25 >= V34_MODE_A_NQ_MIN_R2_25_DB)
+            & (r4_25 >= V34_MODE_A_NQ_MIN_R4_25_DB)
+            & (r4_5 >= V34_MODE_A_NQ_MIN_R4_5_DB)
+            & (r4_10 >= V34_MODE_A_NQ_MIN_R4_10_DB)
+            & (d2k <= V34_MODE_A_NQ_MAX_D2K_DB)
+            & (d4k <= V34_MODE_A_NQ_MAX_D4K_DB)
+        )
         mode_a_raw = (
             (~is_pump)
             & (~is_rain)
@@ -785,17 +836,12 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
                     & (r4_5 >= V33_MODE_A_MIN_R4_5_DB)
                     & (d2k <= V33_MODE_A_MAX_D2K_DB)
                 )
+                | mode_a_night_quiet
             )
         )
         is_mode_a = persist_filter(mode_a_raw, V33_MODE_A_MIN_RUN, V33_MODE_A_MAX_GAP)
 
         # 3.4 Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard)
-        if ts_dt is not None and len(ts_dt) == n_rows:
-            hours = ts_dt.dt.hour.to_numpy(dtype=int)
-            is_dawn = (hours >= V33_MODE_B_DAWN_START_HR) & (hours < V33_MODE_B_DAWN_END_HR)
-        else:
-            is_dawn = np.zeros(n_rows, dtype=bool)
-
         steady_dawn = (
             (d4k <= V33_MODE_B_DAWN_MAX_CREST_DB)
             & (d5k <= V33_MODE_B_DAWN_MAX_CREST_DB)
@@ -830,14 +876,6 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         )
         cicada_3k15 = (~is_pump) & (~is_rain) & (l90_mat[:, 17] > l90_mat[:, 18] + HN_CICADA_DIFF_DB) & (
             l90_ref[:, 17] > HN_CICADA_MIN_3K15_DBFS
-        )
-        heavy_ac = (~is_pump) & (~is_rain) & (l90_ref[:, 0] > HN_HEAVY_AC_63_DBFS) & (l90_ref[:, 6] > HN_HEAVY_AC_250_DBFS)
-        diesel_truck = (
-            (~is_pump)
-            & (~is_rain)
-            & (l90_ref[:, 0] > HN_DIESEL_63_DBFS)
-            & (l90_ref[:, 6] < HN_DIESEL_250_MAX_DBFS)
-            & (d4k > HN_DIESEL_MIN_CREST_4K_DB)
         )
         fnt_recov = alerts & (dl_10k >= V33_FOUNTAIN_MIN_DL10K_DB)
 
@@ -925,7 +963,7 @@ def detect_hf_minutes(
     quiet_vec: Optional[np.ndarray] = None,
     device_hf_alert: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
-    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier v3.3 SSoT)."""
+    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier v3.4 SSoT)."""
     clf = classifier if classifier is not None else RuleBasedTwinPeakClassifier()
     return clf.predict_minutes(
         l90_mat=l90_mat,
@@ -1178,7 +1216,7 @@ def select_quiet_baseline(
         sub_ts = ts.reset_index(drop=True)
         suffix_lbl = "auto"
 
-    # Classifier v3.3 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring:
+    # Classifier v3.4 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring:
     # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insects),
     # with insect bands (8k, 16k, 20k) anchored to min(quietWindowMedian, quantile15(allRows)).
     quiet_vec, start_idx, end_idx = compute_v33_quiet_baseline(sub_l90)
