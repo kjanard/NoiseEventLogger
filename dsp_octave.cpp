@@ -72,12 +72,13 @@ const float       kAlphaSlow          = expf(-1.0f / (static_cast<float>(AUDIO_S
 const float       kOneMinusFast       = 1.0f - kAlphaFast;
 const float       kOneMinusSlow       = 1.0f - kAlphaSlow;
 
-// 16-byte aligned internal SRAM buffers for ESP32-S3 PIE SIMD acceleration
-alignas(16) float s_hann_win[AUDIO_FFT_SIZE];
+// Keep FFT working buffer in 16-byte aligned Internal SRAM for ESP32-S3 PIE SIMD speed;
+// allocate large sequential / 1s-history buffers in OPI PSRAM (with Internal SRAM fallback)
+// so Internal SRAM retains >100 KB free headroom for repeated mbedTLS HTTPS sync cycles.
 alignas(16) float s_fft_buf[2 * AUDIO_FFT_SIZE];
-alignas(16) float s_ring_x[AUDIO_FFT_SIZE];
-
-int8_t   s_bin_to_band[AUDIO_FFT_SIZE / 2];
+float   *s_hann_win        = nullptr;
+float   *s_ring_x          = nullptr;
+int8_t  *s_bin_to_band     = nullptr;
 bool     s_inited          = false;
 float    s_spec_norm_scale = 0.0f;
 
@@ -103,7 +104,7 @@ uint32_t s_sec_dsp_max_us  = 0;
 uint8_t  s_min_sec_idx     = 0;
 float    s_bb_1s_raw[SECONDS_PER_MINUTE];
 float    s_la_1s_raw[SECONDS_PER_MINUTE];
-float    s_oct_1s_raw[OCTAVE_BAND_COUNT][SECONDS_PER_MINUTE];
+float  (*s_oct_1s_raw)[SECONDS_PER_MINUTE] = nullptr;
 int32_t  s_min_peak_pcm    = 0;
 float    s_min_laf_max_pow = 0.0f;
 float    s_min_las_max_pow = 0.0f;
@@ -416,7 +417,7 @@ bool buildBandBinMap() {
   const float edge_ratio_low  = powf(2.0f, -1.0f / 6.0f);
   const float edge_ratio_high = powf(2.0f, +1.0f / 6.0f);
 
-  memset(s_bin_to_band, -1, sizeof(s_bin_to_band));
+  memset(s_bin_to_band, -1, (AUDIO_FFT_SIZE / 2) * sizeof(int8_t));
 
   bool all_bands_nonempty = true;
   for (uint8_t b = 0; b < OCTAVE_BAND_COUNT; ++b) {
@@ -470,6 +471,36 @@ bool DspOctave_Init() {
     return true;
   }
 
+  auto allocBuf = [](size_t bytes, bool align16) -> void * {
+    void *ptr = align16
+        ? heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+        : heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ptr == nullptr) {
+      ptr = align16
+          ? heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+          : heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    return ptr;
+  };
+
+  if (s_hann_win == nullptr) {
+    s_hann_win = static_cast<float *>(allocBuf(AUDIO_FFT_SIZE * sizeof(float), true));
+  }
+  if (s_ring_x == nullptr) {
+    s_ring_x = static_cast<float *>(allocBuf(AUDIO_FFT_SIZE * sizeof(float), true));
+  }
+  if (s_bin_to_band == nullptr) {
+    s_bin_to_band = static_cast<int8_t *>(allocBuf((AUDIO_FFT_SIZE / 2) * sizeof(int8_t), false));
+  }
+  if (s_oct_1s_raw == nullptr) {
+    s_oct_1s_raw = static_cast<float (*)[SECONDS_PER_MINUTE]>(
+        allocBuf(OCTAVE_BAND_COUNT * SECONDS_PER_MINUTE * sizeof(float), false));
+  }
+  if (s_hann_win == nullptr || s_ring_x == nullptr || s_bin_to_band == nullptr || s_oct_1s_raw == nullptr) {
+    Serial.println("[DSP] Failed to allocate DSP buffers");
+    return false;
+  }
+
   esp_err_t ret = dsps_fft2r_init_fc32(nullptr, CONFIG_DSP_MAX_FFT_SIZE);
   if (ret != ESP_OK && ret != ESP_ERR_DSP_REINITIALIZED) {
     Serial.printf("[DSP] dsps_fft2r_init_fc32 failed: %d\n", static_cast<int>(ret));
@@ -495,14 +526,18 @@ bool DspOctave_Init() {
 }
 
 void DspOctave_ResetState() {
-  memset(s_ring_x, 0, sizeof(s_ring_x));
+  if (s_ring_x != nullptr) {
+    memset(s_ring_x, 0, AUDIO_FFT_SIZE * sizeof(float));
+  }
   memset(s_fft_buf, 0, sizeof(s_fft_buf));
   memset(s_aw_z1, 0, sizeof(s_aw_z1));
   memset(s_aw_z2, 0, sizeof(s_aw_z2));
   memset(s_sec_band_pow, 0, sizeof(s_sec_band_pow));
   memset(s_bb_1s_raw, 0, sizeof(s_bb_1s_raw));
   memset(s_la_1s_raw, 0, sizeof(s_la_1s_raw));
-  memset(s_oct_1s_raw, 0, sizeof(s_oct_1s_raw));
+  if (s_oct_1s_raw != nullptr) {
+    memset(s_oct_1s_raw, 0, OCTAVE_BAND_COUNT * SECONDS_PER_MINUTE * sizeof(float));
+  }
 
   s_fast_pow        = 0.0f;
   s_slow_pow        = 0.0f;

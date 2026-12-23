@@ -30,8 +30,10 @@ SemaphoreHandle_t s_i2cMutex = nullptr;
 QueueHandle_t     s_secQueue = nullptr;
 QueueHandle_t     s_minQueue = nullptr;
 
-// Static SRAM hop buffer (6000 B @ 48 kHz) so AudioDspTask stack stays light
-int16_t s_hop_buf[AUDIO_HOP_SAMPLES];
+// PSRAM-backed hop buffer (6000 B @ 48 kHz; Internal SRAM fallback) so Internal SRAM stays
+// free for mbedTLS and AudioDspTask stack stays light
+int16_t *s_hop_buf = nullptr;
+constexpr size_t HOP_BUF_BYTES = AUDIO_HOP_SAMPLES * sizeof(int16_t);
 
 // Static Core 0 UI snapshot & daily HF nuisance tracking
 DisplayUiState_t s_uiState = {};
@@ -318,7 +320,9 @@ void stopAudioDspTask() {
   if (!s_audioTaskStopped.load(std::memory_order_acquire)) {
     vTaskSuspend(s_audioTaskHandle);
   }
-  memset(s_hop_buf, 0, sizeof(s_hop_buf));
+  if (s_hop_buf != nullptr) {
+    memset(s_hop_buf, 0, HOP_BUF_BYTES);
+  }
   s_audioTaskHandle = nullptr;
 }
 
@@ -379,7 +383,7 @@ void AudioDspTask(void *arg) {
 
     if (!AudioCapture_ReadMonoSamples(s_hop_buf, AUDIO_HOP_SAMPLES, &hop_peak_pcm, &hop_clips)) {
       s_i2sReadErrors++;
-      memset(s_hop_buf, 0, sizeof(s_hop_buf));
+      memset(s_hop_buf, 0, HOP_BUF_BYTES);
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
@@ -396,7 +400,7 @@ void AudioDspTask(void *arg) {
                              &min_ready);
 
     // Strict privacy: wipe raw hop PCM buffer immediately after DSP processing
-    memset(s_hop_buf, 0, sizeof(s_hop_buf));
+    memset(s_hop_buf, 0, HOP_BUF_BYTES);
 
     if (sec_ready && s_secQueue != nullptr) {
       if (xQueueSend(s_secQueue, &sec_report, 0) != pdTRUE) {
@@ -410,7 +414,7 @@ void AudioDspTask(void *arg) {
     }
   }
 
-  memset(s_hop_buf, 0, sizeof(s_hop_buf));
+  memset(s_hop_buf, 0, HOP_BUF_BYTES);
   s_audioTaskStopped.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
 }
@@ -621,6 +625,18 @@ void setup() {
   }
 
   // Phase 4 DSP initialization & self-test
+  s_hop_buf = static_cast<int16_t *>(heap_caps_malloc(HOP_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (s_hop_buf == nullptr) {
+    s_hop_buf = static_cast<int16_t *>(heap_caps_malloc(HOP_BUF_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  }
+  if (s_hop_buf == nullptr) {
+    Serial.println("[ERROR] Failed to allocate audio hop buffer! Halting.");
+    while (true) {
+      delay(1000);
+    }
+  }
+  memset(s_hop_buf, 0, HOP_BUF_BYTES);
+
   if (!DspOctave_Init()) {
     Serial.println("[ERROR] DspOctave_Init failed! Halting.");
     while (true) {

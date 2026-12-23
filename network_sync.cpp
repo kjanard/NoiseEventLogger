@@ -45,7 +45,7 @@ enum WifiSmState {
 
 constexpr uint32_t    HTTP_POST_TASK_STACK  = 8192;
 constexpr UBaseType_t HTTP_POST_TASK_PRIO   = 1;
-constexpr uint32_t    BATCH_SYNC_TASK_STACK = 16384;  // 16 KB headroom for mbedTLS + HTTPClient + SD listing
+constexpr uint32_t    BATCH_SYNC_TASK_STACK = 10240;  // Peak usage ~5.4 KB; leaves ~4.8 KB headroom while saving 6 KB SRAM
 constexpr UBaseType_t BATCH_SYNC_TASK_PRIO  = 1;
 
 JsonSlot         *s_http_ring         = nullptr;
@@ -55,7 +55,7 @@ size_t            s_ring_count        = 0;
 uint32_t          s_ring_head_seq     = 0;
 SemaphoreHandle_t s_http_mutex        = nullptr;
 TaskHandle_t      s_http_task_handle  = nullptr;
-char              s_http_tx_buf[HTTP_JSON_SLOT_SIZE];
+char             *s_http_tx_buf       = nullptr;
 
 // Zero-heap-allocation Stream sink for small JSON API responses (avoids Arduino String fragmentation)
 class FixedResponseStream : public Stream {
@@ -303,7 +303,7 @@ void processOneHttpPost() {
   }
 
   uint32_t slot_seq = 0;
-  if (!peekHttpSlot(s_http_tx_buf, sizeof(s_http_tx_buf), &slot_seq)) {
+  if (s_http_tx_buf == nullptr || !peekHttpSlot(s_http_tx_buf, HTTP_JSON_SLOT_SIZE, &slot_seq)) {
     return;
   }
   s_last_http_try_ms = now_ms;
@@ -731,6 +731,10 @@ void releaseHttpResources() {
     free(s_http_ring);
     s_http_ring = nullptr;
   }
+  if (s_http_tx_buf != nullptr) {
+    free(s_http_tx_buf);
+    s_http_tx_buf = nullptr;
+  }
   if (s_http_mutex != nullptr) {
     vSemaphoreDelete(s_http_mutex);
     s_http_mutex = nullptr;
@@ -772,8 +776,12 @@ bool NetworkSync_Init() {
     if (s_http_ring != nullptr) {
       memset(s_http_ring, 0, ring_bytes);
     }
+    s_http_tx_buf = static_cast<char *>(heap_caps_malloc(HTTP_JSON_SLOT_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (s_http_tx_buf == nullptr) {
+      s_http_tx_buf = static_cast<char *>(malloc(HTTP_JSON_SLOT_SIZE));
+    }
     s_http_mutex = xSemaphoreCreateMutex();
-    if (s_http_ring == nullptr || s_http_mutex == nullptr) {
+    if (s_http_ring == nullptr || s_http_tx_buf == nullptr || s_http_mutex == nullptr) {
       releaseHttpResources();
       ring_bytes = 0;
       s_http_state.store(HTTP_STATE_ERR, std::memory_order_relaxed);
@@ -850,7 +858,8 @@ bool NetworkSync_Init() {
         Serial.println("[Sync] WARN: Failed to create BatchSyncTask -> Batch CSV sync disabled");
       }
     } else {
-      Serial.println("[Sync] WARN: Failed to allocate 12KB chunk buffer -> Batch CSV sync disabled");
+      Serial.printf("[Sync] WARN: Failed to allocate %u B chunk buffer -> Batch CSV sync disabled\n",
+                    static_cast<unsigned>(BATCH_SYNC_CHUNK_BYTES));
     }
   }
 
