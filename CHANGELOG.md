@@ -10,6 +10,21 @@ Because this project collects long-term acoustic logs and MicroSD CSV evidence a
 ## [Unreleased]
 
 ### Added
+- **Revocable Read-Only Viewer Tokens & JSONL Access Audit Log (`web/api/_common.php`, `web/api/upload.php`, `web/api/logs.php`, `web/config.example.php`, `web/.htaccess`, `web/index.html`):**
+  - Added multi-entry `viewer_tokens[]` registry (`token`, `label`, `role: "viewer"`, `enabled`, optional ISO-8601 `expires_at`) validated via constant-time `hash_equals()` while preserving the master ESP32 `upload_token` (`role: "admin"`) untouched.
+  - Enforced strict scope separation: `upload.php` and non-`GET` methods reject any viewer token with `403 insufficient_scope`; disabled/expired tokens return `403 token_revoked` / `401 token_expired`; removed URL `?token=` query-parameter auth completely.
+  - Added server-side JSONL audit logging (`data/_audit/viewer_access.jsonl`, `+07:00` timestamp, `label`, `action`, `date_requested`, `ip`, `user_agent`, `status`) triple-blocked from HTTP access via `.htaccess` and hidden from `devices[]`.
+  - Polished `web/index.html` for shared office PCs: viewer sessions stay strictly in `sessionStorage` (auto-cleared on tab/browser close), `#remember-token` defaults unchecked, `Read-Only Viewer · <label>` badge displayed, and `Logout / Clear Token` wipes both `sessionStorage` and `localStorage`.
+
+### Fixed
+- **Long-Run ESP32-S3 Batch Sync Stall & Heap Fragmentation Hardening (`network_sync.cpp`, `config.h`):**
+  - Eliminated Arduino `String` (`http.getString()`) heap allocations in `BatchSyncTask` via a zero-heap `FixedResponseStream` (`256 B` static buffer), added a 7-entry `Synced-File Cache` (skipping unchanged older CSVs on scheduled syncs; cleared on manual `KEY` hold / `SYNC`), and gated SNTP restarts to boot + 24h intervals instead of every sync wakeup — cutting TLS/SRAM load by >85%.
+  - Set `WiFi.persistent(false)`, re-applied `WiFi.setSleep(false)` on every `WIFI_STA` wake after `WIFI_OFF`, configured `tls_client.setHandshakeTimeout(15)` and `setConnectionTimeout(15000)`, added `int_blk/int_free` Internal SRAM telemetry to sync logs and `SYNC STATUS`, and tuned scheduled cadence to **`30 min` while charging / `1 h` on battery** (without risky automatic MCU reboots so MicroSD logging stays 100% uninterrupted).
+- **Web Dashboard PNG Snapshot Export Race Condition & Text Clipping (`web/index.html`):**
+  - Bound PNG header title and download filename strictly to the rendered dataset's `activeFilename` / `renderedDate` (never reading in-flight dropdown values), added `AbortController` + monotonic `activeLoadSeq` race protection, and disabled `#btn-export-png` during CSV fetches.
+  - Replaced hardcoded `.slice(0, 48)` / `.slice(0, 148)` truncations with `wrapCanvasText()` (breaking KPI subtitles at `" · "` and Thai `Placement QA` banners via `Intl.Segmenter("th")` with dynamic card/banner heights).
+
+### Added (Earlier Unreleased)
 - **Classifier v3.4 SSoT — Night Quiet Mode A Branch (`web/index.html`, `tools/acoustic_classifier.py`, `tests/verify_v34_parity.py`):**
   - **Night Quiet Mode A (`mode_a_night_quiet`):** Added a nocturnal quiet-ambient OR-branch into `mode_a_raw` (before `persistFilter(4, 3)`) gated to `hour >= 21 || hour < 6` with `!is_pump && !is_rain && !(dl_10k >= 2.0) && !is_ac_trk` (precomputing `heavy_ac | diesel_truck` before Mode A/B with zero circular dependency), quiet ambient ceiling (`l90_5k <= -84.0 && l90_10k <= -84.0` gain-normalized to `+33 dB` reference), elevation (`l90_4k >= -84.5 && dl_4k >= 2.5`), steady M-shape (`r2_25 >= 0.9 && r4_25 >= 1.0 && r4_5 >= 1.2 && r4_10 >= 1.5`), and steadiness (`d2k <= 4.5 && d4k <= 5.5`). Restricting the branch to `21:00–05:59` eliminates daytime/evening Hallway Inverter A/C ramp-down false positives (`2026-12-06 19:08–19:58`) while keeping a 1-hour safety margin.
   - **24-Day Bit-Exact Parity & Regression Verification (`tests/verify_v34_parity.py`):** Renamed and expanded the parity suite to validate all **24 daily CSV logs (`2026-11-28.csv` – `2026-12-23.csv`, `29,332` rows)**: **`100.00%` bit-exact JS ↔ Python parity (`0` diffs)** across Quiet Baseline and all 9 lanes, recovering **`36m` Mode A on `2026-12-22.csv` (`22:06–23:04`, `0` FP elsewhere)** with **`0` regressions** across all other 23 logs.

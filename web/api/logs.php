@@ -4,6 +4,9 @@ declare(strict_types=1);
 /**
  * Authenticated Log Listing & CSV Download Endpoint for Web Dashboard & PC Sync.
  *
+ * Accepts either the master admin/ingest token OR any valid, enabled, non-expired
+ * Read-Only viewer token from config.php['viewer_tokens'].
+ *
  * - GET ?action=list[&device=<id>]
  * - GET ?action=download&device=<id>&file=<name.csv>[&download=1]
  */
@@ -11,9 +14,18 @@ declare(strict_types=1);
 require_once __DIR__ . '/_common.php';
 
 $cfg = nl_load_config();
-nl_require_token($cfg, ['viewer_token', 'upload_token']);
+$auth = nl_authenticate($cfg, 'read');
 
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+if ($method !== 'GET') {
+    if ($auth['audit']) {
+        nl_audit_log($cfg, $auth['label'], 'method_denied:' . $method, 403, null);
+        nl_json_response(403, [
+            'ok' => false,
+            'error' => 'insufficient_scope',
+            'message' => 'Viewer tokens are strictly read-only (GET only).',
+        ]);
+    }
     nl_json_response(405, ['ok' => false, 'error' => 'method_not_allowed']);
 }
 
@@ -30,7 +42,12 @@ if ($action === 'list') {
     if (is_dir($dataDir)) {
         $entries = scandir($dataDir) ?: [];
         foreach ($entries as $dev) {
-            if ($dev === '.' || $dev === '..' || !preg_match('/^[A-Za-z0-9_-]{1,32}$/', $dev)) {
+            if (
+                $dev === '.'
+                || $dev === '..'
+                || str_starts_with($dev, '_')
+                || !preg_match('/^[A-Za-z0-9_-]{1,32}$/', $dev)
+            ) {
                 continue;
             }
             $devPath = $dataDir . '/' . $dev;
@@ -43,7 +60,7 @@ if ($action === 'list') {
             }
             $csvs = scandir($devPath) ?: [];
             foreach ($csvs as $fn) {
-                if (!preg_match('/^[A-Za-z0-9_.-]{1,64}\.csv$/', $fn)) {
+                if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.csv$/', $fn)) {
                     continue;
                 }
                 $fp = $devPath . '/' . $fn;
@@ -71,8 +88,17 @@ if ($action === 'list') {
         return $cmp !== 0 ? $cmp : ($b['mtime'] <=> $a['mtime']);
     });
 
+    if ($auth['audit']) {
+        nl_audit_log($cfg, $auth['label'], 'list', 200, null);
+    }
+
     nl_json_response(200, [
         'ok' => true,
+        'auth' => [
+            'role' => $auth['role'],
+            'label' => $auth['label'],
+            'expires_at' => $auth['expires_at'],
+        ],
         'devices' => $devices,
         'files' => $files,
         'server_time' => gmdate('c'),
@@ -82,9 +108,18 @@ if ($action === 'list') {
 if ($action === 'download') {
     $device = nl_sanitize_device((string)($_GET['device'] ?? ''), $cfg);
     $file = nl_sanitize_filename((string)($_GET['file'] ?? ''));
+    $isAttachment = (($_GET['download'] ?? '') === '1');
+    $auditAction = $isAttachment ? 'download_csv' : 'view_csv';
     $path = $dataDir . '/' . $device . '/' . $file;
     if (!is_file($path)) {
+        if ($auth['audit']) {
+            nl_audit_log($cfg, $auth['label'], $auditAction, 404, $file);
+        }
         nl_json_response(404, ['ok' => false, 'error' => 'file_not_found']);
+    }
+
+    if ($auth['audit']) {
+        nl_audit_log($cfg, $auth['label'], $auditAction, 200, $file);
     }
 
     $size = (int)filesize($path);
@@ -95,11 +130,14 @@ if ($action === 'download') {
     header('Content-Length: ' . $size);
     header('ETag: ' . $etag);
     header('Cache-Control: no-cache');
-    if (($_GET['download'] ?? '') === '1') {
+    if ($isAttachment) {
         header('Content-Disposition: attachment; filename="' . $file . '"');
     }
     readfile($path);
     exit;
 }
 
+if ($auth['audit']) {
+    nl_audit_log($cfg, $auth['label'], 'unknown_action:' . $action, 400, null);
+}
 nl_json_response(400, ['ok' => false, 'error' => 'unknown_action']);

@@ -407,15 +407,15 @@
   <div class="container">
     <section id="auth-view" class="auth-card" hidden>
       <h2>NoiseEventLogger</h2>
-      <p>กรอก Viewer Token หรือ Upload Token เพื่อดูข้อมูลสเปกตรัมและดาวน์โหลดไฟล์ CSV จาก ESP32-S3</p>
+      <p>กรอก Access Token ที่ได้รับอนุญาต (Read-Only Viewer หรือ Admin) เพื่อเข้าดูข้อมูลสเปกตรัมและดาวน์โหลดไฟล์ CSV</p>
       <form id="auth-form" class="auth-form">
         <label>
           Access Token
-          <input id="token-input" type="password" autocomplete="current-password" required placeholder="Enter token...">
+          <input id="token-input" type="password" autocomplete="off" required placeholder="Enter access token...">
         </label>
         <label class="row-check">
-          <input id="remember-token" type="checkbox" checked>
-          จำ Token ไว้ในเบราว์เซอร์เครื่องนี้
+          <input id="remember-token" type="checkbox">
+          จำ Token ไว้ในเครื่องนี้ (ไม่แนะนำบนคอมพิวเตอร์สำนักงาน; Viewer จะล้างอัตโนมัติเมื่อปิดแท็บ)
         </label>
         <button type="submit" class="primary">เข้าสู่ Dashboard</button>
         <p id="auth-error" class="error-msg" role="alert"></p>
@@ -439,13 +439,16 @@
           <button id="btn-export-png" type="button" title="บันทึกภาพรวม Dashboard เป็นไฟล์ PNG">Save PNG</button>
           <button id="btn-refresh" type="button">Refresh</button>
           <button id="btn-download" type="button" class="primary">Download CSV</button>
-          <button id="btn-logout" type="button">Sign Out</button>
+          <button id="btn-logout" type="button" title="ออกจากระบบและล้าง Token ออกจากเบราว์เซอร์">Logout / Clear Token</button>
         </div>
       </header>
 
       <div class="status-row">
         <div id="status-bar" class="status-bar" aria-live="polite">กำลังโหลดรายการไฟล์...</div>
-        <span id="sync-badge" class="badge" hidden></span>
+        <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+          <span id="role-badge" class="badge" hidden></span>
+          <span id="sync-badge" class="badge" hidden></span>
+        </div>
       </div>
 
       <section class="kpi-grid" aria-label="Daily summary metrics">
@@ -632,11 +635,15 @@
     ];
 
     let token = "";
+    let authInfo = null;
     let allFiles = [];
     let currentData = null;
     let currentFileMeta = null;
     let selectedRowIdx = -1;
     let fullDayAxis = true;
+    let activeLoadSeq = 0;
+    let activeLoadController = null;
+    let isLoadingCsv = false;
 
     const $ = (id) => document.getElementById(id);
 
@@ -787,13 +794,50 @@
       }
     }
 
+    function clearStoredTokens() {
+      try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+      try { if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    }
+
+    function applyAuthRoleUi(auth) {
+      authInfo = auth || null;
+      const isViewer = !!(authInfo && authInfo.role === "viewer");
+      const roleBadge = $("role-badge");
+      if (roleBadge) {
+        if (isViewer) {
+          roleBadge.hidden = false;
+          roleBadge.className = "badge ok";
+          const lbl = authInfo.label ? ` · ${authInfo.label}` : "";
+          roleBadge.textContent = `Read-Only Viewer${lbl}`;
+        } else {
+          roleBadge.hidden = true;
+        }
+      }
+      if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll("[data-admin-only]").forEach((el) => {
+          el.hidden = isViewer;
+        });
+      }
+    }
+
     async function fetchFileList() {
       $("status-bar").textContent = "กำลังโหลดรายการไฟล์จากเซิร์ฟเวอร์...";
       const res = await fetch("api/logs.php?action=list", { headers: apiHeaders(), cache: "no-store" });
       if (res.status === 401 || res.status === 403) {
-        localStorage.removeItem(STORAGE_KEY);
+        let errCode = "";
+        try {
+          const errJson = await res.json();
+          errCode = errJson && errJson.error ? String(errJson.error) : "";
+        } catch (_) {}
+        clearStoredTokens();
         token = "";
-        showAuth("Token ไม่ถูกต้องหรือหมดสิทธิ์ กรุณาลองใหม่");
+        applyAuthRoleUi(null);
+        const msg = errCode === "token_revoked"
+          ? "Token นี้ถูกยกเลิกสิทธิ์แล้ว กรุณาติดต่อผู้ดูแลระบบ"
+          : errCode === "token_expired"
+            ? "Token นี้หมดอายุแล้ว กรุณาขอรับ Token ใหม่"
+            : "Token ไม่ถูกต้องหรือหมดสิทธิ์ กรุณาลองใหม่";
+        showAuth(msg);
         return false;
       }
       if (!res.ok) {
@@ -801,6 +845,7 @@
         return false;
       }
       const data = await res.json();
+      applyAuthRoleUi(data.auth || null);
       allFiles = data.files || [];
       showApp();
 
@@ -820,6 +865,7 @@
       if (allFiles.length === 0) {
         $("status-bar").textContent = "ยังไม่มีไฟล์ CSV บนเซิร์ฟเวอร์ — รอ ESP32 ซิงก์รอบแรกหรือสั่ง SYNC";
         $("sync-badge").hidden = true;
+        $("btn-export-png").disabled = true;
         return true;
       }
       await loadSelectedFile();
@@ -2131,22 +2177,133 @@
       canvas.onpointerleave = () => { tipEnv.style.display = "none"; };
     }
 
+    function wrapCanvasText(ctx, text, maxWidth) {
+      const raw = String(text || "").trim();
+      if (!raw) return [""];
+      if (ctx.measureText(raw).width <= maxWidth) return [raw];
+
+      const pushHardSplit = (lines, word) => {
+        let piece = "";
+        for (const glyph of Array.from(word)) {
+          if (piece && ctx.measureText(piece + glyph).width > maxWidth) {
+            lines.push(piece.trimEnd());
+            piece = glyph.trimStart();
+          } else {
+            piece += glyph;
+          }
+        }
+        return piece;
+      };
+
+      // Prefer breaking KPI subtitles cleanly at " · " separators so tokens like "Δ4k +14.1dB" stay intact
+      if (raw.includes(" · ")) {
+        const parts = raw.split(" · ");
+        const lines = [];
+        let cur = "";
+        for (const part of parts) {
+          const cand = cur ? `${cur} · ${part}` : part;
+          if (ctx.measureText(cand).width <= maxWidth) {
+            cur = cand;
+          } else if (cur) {
+            lines.push(cur);
+            cur = part;
+          } else {
+            cur = part;
+          }
+        }
+        if (cur) lines.push(cur);
+        if (lines.every((l) => ctx.measureText(l).width <= maxWidth)) return lines;
+      }
+
+      // General prose / Thai wrapping: preserve whitespace tokens, segment long Thai phrases with Intl.Segmenter
+      let chunks = [];
+      const spaceParts = raw.split(/(\s+)/);
+      const seg = (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function")
+        ? new Intl.Segmenter("th", { granularity: "word" })
+        : null;
+      for (const sp of spaceParts) {
+        if (!sp) continue;
+        if (seg && /[\u0E00-\u0E7F]/.test(sp)) {
+          for (const s of seg.segment(sp)) chunks.push(s.segment);
+        } else {
+          chunks.push(sp);
+        }
+      }
+
+      const lines = [];
+      let cur = "";
+      for (const ch of chunks) {
+        const next = cur ? (cur + ch) : ch.trimStart();
+        if (!next) continue;
+        if (ctx.measureText(next).width <= maxWidth) {
+          cur = next;
+        } else if (!cur) {
+          cur = pushHardSplit(lines, next);
+        } else {
+          lines.push(cur.trimEnd());
+          const trimmed = ch.trimStart();
+          cur = (trimmed && ctx.measureText(trimmed).width > maxWidth)
+            ? pushHardSplit(lines, trimmed)
+            : trimmed;
+        }
+      }
+      if (cur.trim()) lines.push(cur.trimEnd());
+      return lines.length ? lines : [raw];
+    }
+
     function exportPngSnapshot() {
-      if (!currentData) return;
+      if (isLoadingCsv || !currentData || !currentData.activeFilename) return;
       const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-      const dev = $("device-select").value || "device";
-      const file = $("file-select").value || "log.csv";
+      const dev = currentData.activeDevice || "device";
+      const file = currentData.activeFilename;
+      const renderedDate = currentData.renderedDate || file.replace(/\.csv$/i, "");
+      const statusText = currentData.exportStatusText || $("status-bar").textContent;
+      const syncText = currentData.exportSyncText !== undefined
+        ? currentData.exportSyncText
+        : ($("sync-badge").hidden ? "" : $("sync-badge").textContent);
       const hasSlice = selectedRowIdx >= 0 && !$("panel-slice").hidden;
       const hasQa = !$("qa-banner").hidden;
 
       const W = 1328;
       const pad = 24;
       const headerH = 56;
-      const kpiH = 88;
-      const qaLines = hasQa ? (currentData.qaBannerPlain || [$("qa-banner").textContent]) : [];
-      const qaH = hasQa ? (16 + qaLines.length * 20) : 0;
       const gap = 16;
       const secHead = 26;
+      const cw = (W - pad * 2 - gap * 3) / 4;
+      const kpiSubFont = "11px system-ui, sans-serif";
+      const kpiSubLH = 15;
+      const qaFont = "bold 12px system-ui, sans-serif";
+      const qaLH = 19;
+
+      const kpiDefs = [
+        { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.4)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
+        { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
+      ];
+      const rawQaLines = hasQa ? (currentData.qaBannerPlain || [$("qa-banner").textContent]) : [];
+
+      const out = document.createElement("canvas");
+      const ctx = out.getContext("2d");
+
+      // Measure wrapped KPI subtitles and QA banner lines before sizing canvas
+      ctx.font = kpiSubFont;
+      const kpiMaxTextW = cw - 24;
+      kpiDefs.forEach((k) => {
+        k.subLines = wrapCanvasText(ctx, k.s, kpiMaxTextW);
+      });
+      const maxKpiSubLines = Math.max(1, ...kpiDefs.map((k) => k.subLines.length));
+      const kpiH = Math.max(88, 60 + maxKpiSubLines * kpiSubLH + 12);
+
+      ctx.font = qaFont;
+      const qaMaxTextW = W - pad * 2 - 28;
+      const wrappedQaLines = [];
+      for (const line of rawQaLines) {
+        for (const wl of wrapCanvasText(ctx, line, qaMaxTextW)) {
+          wrappedQaLines.push(wl);
+        }
+      }
+      const qaH = hasQa && wrappedQaLines.length ? (18 + wrappedQaLines.length * qaLH) : 0;
 
       const panels = [
         { title: "Event Classification Swimlane (Classifier v3.4 SSoT)", meta: "Red=Mode A · Orange=Mode B · Cyan=Pump · Blue=Fountain · Indigo=Rain/Spray · Yellow=Cicada · Slate=AC/Trk · Pink=Insect", cv: $("cv-swim") },
@@ -2158,19 +2315,17 @@
       panels.push({ title: "1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)", meta: $("meta-l90").textContent, cv: $("cv-l90") });
       panels.push({ title: "Battery Voltage, Ambient Temp & Relative Humidity (SHTC3)", meta: "Orange = Temp (°C) · Teal = RH (%) · Blue = VBAT (mV)", cv: $("cv-env") });
 
-      let totalH = pad + headerH + kpiH + (hasQa ? qaH + gap : 0) + gap;
+      let totalH = pad + headerH + kpiH + (qaH > 0 ? qaH + gap : 0) + gap;
       for (const p of panels) totalH += secHead + p.cv.height + gap;
       totalH += pad;
 
-      const out = document.createElement("canvas");
       out.width = W;
       out.height = totalH;
-      const ctx = out.getContext("2d");
 
       ctx.fillStyle = dark ? "#0d1117" : "#f6f8fa";
       ctx.fillRect(0, 0, W, totalH);
 
-      // Header
+      // Header (bound strictly to rendered dataset metadata)
       let y = pad;
       ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
       ctx.font = "bold 22px system-ui, -apple-system, sans-serif";
@@ -2178,17 +2333,11 @@
       ctx.fillText(`NoiseEventLogger — ${file} (${dev})`, pad, y);
       ctx.fillStyle = dark ? "#8b949e" : "#59636e";
       ctx.font = "13px system-ui, -apple-system, sans-serif";
-      ctx.fillText(`${$("status-bar").textContent}  ·  ${$("sync-badge").textContent}`, pad, y + 30);
+      const subHeader = syncText ? `${statusText}  ·  ${syncText}` : statusText;
+      ctx.fillText(subHeader, pad, y + 30);
       y += headerH;
 
-      // 4 KPI Cards
-      const kpiDefs = [
-        { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.4)", v: $("v-alert").textContent, s: $("s-alert").textContent },
-        { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
-        { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
-      ];
-      const cw = (W - pad * 2 - gap * 3) / 4;
+      // 4 KPI Cards (wrapped subtitles, zero clipping)
       kpiDefs.forEach((k, i) => {
         const x = pad + i * (cw + gap);
         const cls = $(k.id).className;
@@ -2206,20 +2355,22 @@
         ctx.font = "bold 21px system-ui, sans-serif";
         ctx.fillText(k.v, x + 12, y + 31);
         ctx.fillStyle = dark ? "#8b949e" : "#59636e";
-        ctx.font = "11.5px system-ui, sans-serif";
-        ctx.fillText(k.s.slice(0, 48), x + 12, y + 62);
+        ctx.font = kpiSubFont;
+        k.subLines.forEach((sl, li) => {
+          ctx.fillText(sl, x + 12, y + 60 + li * kpiSubLH);
+        });
       });
       y += kpiH + gap;
 
-      if (hasQa) {
+      if (qaH > 0) {
         ctx.fillStyle = dark ? "#2a2112" : "#fef3c7";
         ctx.fillRect(pad, y, W - pad * 2, qaH);
         ctx.fillStyle = "#d97706";
         ctx.fillRect(pad, y, 4, qaH);
         ctx.fillStyle = dark ? "#fde68a" : "#78350f";
-        ctx.font = "bold 12.5px system-ui, sans-serif";
-        qaLines.forEach((line, li) => {
-          ctx.fillText(line.slice(0, 148), pad + 14, y + 10 + li * 20);
+        ctx.font = qaFont;
+        wrappedQaLines.forEach((line, li) => {
+          ctx.fillText(line, pad + 14, y + 10 + li * qaLH);
         });
         y += qaH + gap;
       }
@@ -2239,7 +2390,7 @@
         y += secHead + p.cv.height + gap;
       }
 
-      const stem = file.replace(/\.csv$/i, "");
+      const stem = (file.replace(/\.csv$/i, "") || renderedDate).replace(/\.csv$/i, "");
       const a = document.createElement("a");
       a.download = `${stem}_web_snapshot.png`;
       a.href = out.toDataURL("image/png");
@@ -2261,26 +2412,59 @@
       const dev = $("device-select").value;
       const file = $("file-select").value;
       if (!dev || !file) return;
+      const mySeq = ++activeLoadSeq;
+      if (activeLoadController) {
+        try { activeLoadController.abort(); } catch (_) {}
+      }
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      activeLoadController = controller;
+      isLoadingCsv = true;
+      $("btn-export-png").disabled = true;
       updateDayNavButtons();
       $("status-bar").textContent = `กำลังโหลด ${dev}/${file}...`;
-      const url = `api/logs.php?action=download&device=${encodeURIComponent(dev)}&file=${encodeURIComponent(file)}`;
-      const res = await fetch(url, { headers: apiHeaders(), cache: "no-store" });
-      if (!res.ok) {
-        $("status-bar").textContent = `ไม่สามารถโหลด ${file} ได้ (HTTP ${res.status})`;
-        return;
+
+      try {
+        const url = `api/logs.php?action=download&device=${encodeURIComponent(dev)}&file=${encodeURIComponent(file)}`;
+        const fetchOpts = { headers: apiHeaders(), cache: "no-store" };
+        if (controller) fetchOpts.signal = controller.signal;
+        const res = await fetch(url, fetchOpts);
+        if (mySeq !== activeLoadSeq) return;
+        if (!res.ok) {
+          $("status-bar").textContent = `ไม่สามารถโหลด ${file} ได้ (HTTP ${res.status})`;
+          return;
+        }
+        const csvText = await res.text();
+        if (mySeq !== activeLoadSeq) return;
+        const parsed = parseCsv(csvText);
+        if (!parsed) {
+          $("status-bar").textContent = `${file} ยังไม่มีแถวข้อมูลที่สมบูรณ์`;
+          return;
+        }
+        const firstTs = String(parsed.rows[0].ts || "");
+        parsed.activeDevice = dev;
+        parsed.activeFilename = file;
+        parsed.renderedDate = firstTs.length >= 10 ? firstTs.slice(0, 10) : file.replace(/\.csv$/i, "");
+
+        currentData = parsed;
+        currentFileMeta = allFiles.find((f) => f.device === dev && f.file === file) || null;
+        selectedRowIdx = -1;
+        $("panel-slice").hidden = true;
+        updateKpis(parsed, file, currentFileMeta);
+        parsed.exportStatusText = $("status-bar").textContent;
+        parsed.exportSyncText = $("sync-badge").hidden ? "" : $("sync-badge").textContent;
+        renderAllCharts();
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (mySeq === activeLoadSeq) {
+          $("status-bar").textContent = `โหลด ${file} ไม่สำเร็จ (${err && err.message ? err.message : "network error"})`;
+        }
+      } finally {
+        if (mySeq === activeLoadSeq) {
+          activeLoadController = null;
+          isLoadingCsv = false;
+          $("btn-export-png").disabled = !(currentData && currentData.activeFilename);
+        }
       }
-      const csvText = await res.text();
-      const parsed = parseCsv(csvText);
-      if (!parsed) {
-        $("status-bar").textContent = `${file} ยังไม่มีแถวข้อมูลที่สมบูรณ์`;
-        return;
-      }
-      currentData = parsed;
-      currentFileMeta = allFiles.find((f) => f.device === dev && f.file === file) || null;
-      selectedRowIdx = -1;
-      $("panel-slice").hidden = true;
-      updateKpis(parsed, file, currentFileMeta);
-      renderAllCharts();
     }
 
     $("auth-form").addEventListener("submit", async (e) => {
@@ -2289,8 +2473,17 @@
       if (!token) return;
       $("auth-error").textContent = "";
       const ok = await fetchFileList();
-      if (ok && $("remember-token").checked) {
-        localStorage.setItem(STORAGE_KEY, token);
+      if (ok) {
+        try {
+          if (typeof sessionStorage !== "undefined") sessionStorage.setItem(STORAGE_KEY, token);
+        } catch (_) {}
+        const isAdmin = !!(authInfo && authInfo.role === "admin");
+        if (isAdmin && $("remember-token").checked) {
+          try { localStorage.setItem(STORAGE_KEY, token); } catch (_) {}
+        } else {
+          try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        }
+        $("token-input").value = "";
       }
     });
 
@@ -2313,8 +2506,16 @@
       if (dev && file) downloadCsv(dev, file);
     });
     $("btn-logout").addEventListener("click", () => {
-      localStorage.removeItem(STORAGE_KEY);
+      activeLoadSeq++;
+      if (activeLoadController) {
+        try { activeLoadController.abort(); } catch (_) {}
+        activeLoadController = null;
+      }
+      isLoadingCsv = false;
+      $("btn-export-png").disabled = true;
+      clearStoredTokens();
       token = "";
+      applyAuthRoleUi(null);
       currentData = null;
       currentFileMeta = null;
       selectedRowIdx = -1;
@@ -2342,8 +2543,10 @@
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAllCharts);
 
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      token = saved;
+    const savedSession = (typeof sessionStorage !== "undefined") ? sessionStorage.getItem(STORAGE_KEY) : null;
+    const restored = savedSession || saved;
+    if (restored) {
+      token = restored;
       fetchFileList();
     } else {
       showAuth();

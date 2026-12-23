@@ -6,10 +6,10 @@ RewriteEngine On
 RewriteCond %{HTTP:Authorization} ^(.*)
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
 
-# Block direct HTTP access to raw data directory and config files
+# Block direct HTTP access to raw data directory, audit logs, and config files
 RewriteRule ^data(/|$) - [F,L]
 
-<FilesMatch "^(config(\.example)?|_common)\.php$">
+<FilesMatch "^(config(\.example)?|_common)\.php$|\.(jsonl|log)$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

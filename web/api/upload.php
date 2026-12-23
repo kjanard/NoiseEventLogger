@@ -18,7 +18,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/_common.php';
 
 $cfg = nl_load_config();
-nl_require_token($cfg, ['upload_token']);
+nl_authenticate($cfg, 'ingest');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $dataDir = rtrim((string)($cfg['data_dir'] ?? (dirname(__DIR__) . '/data')), '/\\');

@@ -152,8 +152,8 @@ static constexpr uint32_t SD_REMOUNT_RETRY_MS = 60000UL;
 static constexpr uint8_t BAT_ADC_SAMPLES = 16;
 
 // --- Phase 6: Incremental HTTPS Batch CSV Sync (Battery-Friendly W:SLP) ---
-static constexpr uint32_t BATCH_SYNC_OUTDOOR_INTERVAL_MS = 2UL * 3600UL * 1000UL; // 2h on outdoor battery
-static constexpr uint32_t BATCH_SYNC_CHARGE_INTERVAL_MS  = 15UL * 60UL * 1000UL;  // 15m while charging/USB
+static constexpr uint32_t BATCH_SYNC_OUTDOOR_INTERVAL_MS = 1UL * 3600UL * 1000UL; // 1h on outdoor battery
+static constexpr uint32_t BATCH_SYNC_CHARGE_INTERVAL_MS  = 30UL * 60UL * 1000UL;  // 30m while charging/USB
 static constexpr uint32_t BATCH_SYNC_CHARGE_VBAT_MV      = 4120U;                 // Charging voltage threshold
 static constexpr uint32_t BATCH_SYNC_MIN_VBAT_MV         = 3500U;                 // Skip periodic Wi-Fi sync if low bat
 static constexpr size_t   BATCH_SYNC_CHUNK_BYTES         = 32768U;                // 32 KB line-aligned PSRAM chunk
