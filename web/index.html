@@ -300,13 +300,87 @@
     .legend-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.5rem 0.9rem;
+      align-items: center;
+      gap: 0.45rem 0.9rem;
       font-size: 0.77rem;
       color: var(--muted);
       margin-block-end: 0.45rem;
     }
-    .leg-item { display: inline-flex; align-items: center; gap: 0.32rem; }
-    .leg-swatch { inline-size: 11px; block-size: 11px; border-radius: 2px; display: inline-block; }
+    .leg-item { display: inline-flex; align-items: center; gap: 0.34rem; white-space: nowrap; }
+    .leg-swatch {
+      inline-size: 11px;
+      block-size: 11px;
+      border-radius: 2px;
+      display: inline-block;
+      flex-shrink: 0;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      box-sizing: border-box;
+      forced-color-adjust: none;
+    }
+    .leg-line {
+      inline-size: 18px;
+      block-size: 3px;
+      border-radius: 999px;
+      display: inline-block;
+      flex-shrink: 0;
+      forced-color-adjust: none;
+    }
+    .leg-dash-wrap {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 4px;
+      border-radius: 3px;
+      background: #161b22;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      forced-color-adjust: none;
+    }
+    .leg-dash {
+      inline-size: 16px;
+      block-size: 0;
+      border-top: 2px dashed #00e5ff;
+      display: block;
+    }
+    .leg-grad {
+      inline-size: 38px;
+      block-size: 10px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+      display: inline-block;
+      flex-shrink: 0;
+      box-sizing: border-box;
+      forced-color-adjust: none;
+    }
+    .leg-grad-rdbu {
+      background: linear-gradient(90deg, #053061 0%, #67a9cf 34%, #f7f7f7 50%, #ef8a62 78%, #67001f 100%);
+    }
+    .leg-grad-magma {
+      background: linear-gradient(90deg, #000004 0%, #251159 20%, #721f81 42%, #b63679 64%, #f1605d 82%, #fcfdbf 100%);
+    }
+    .leg-muted-strip {
+      inline-size: 24px;
+      block-size: 9px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, #22d3ee 0 16.6%, #3b82f6 16.6% 33.3%, #6366f1 33.3% 50%, #eab308 50% 66.6%, #94a3b8 66.6% 83.3%, #ec4899 83.3% 100%);
+      opacity: 0.72;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      display: inline-block;
+      flex-shrink: 0;
+      box-sizing: border-box;
+      forced-color-adjust: none;
+    }
+    .leg-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.08rem 0.45rem;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
 
     /* Accessible responsive table per Modern Web Guidance */
     .table-wrapper {
@@ -500,7 +574,16 @@
       <section class="panel">
         <div class="panel-head">
           <h2>Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence</h2>
-          <span class="meta" id="meta-delta">Top strip: Red/Orange = Burner Mode A/B, Cyan = *MARK* · Range [-5, +12] dB</span>
+          <span class="meta">แถบบน: สถานะคัดกรอง / เป้าหมาย · คลิก/แตะเพื่อดูสเปกตรัมรายนาที</span>
+        </div>
+        <div class="legend-row" id="legend-delta">
+          <span class="leg-item leg-pill">Quiet baseline: <span id="delta-quiet-val">--</span></span>
+          <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#dc2626"></span>Mode A (2k+4k)</span>
+          <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#f97316"></span>Mode B (High-Fire / Broad)</span>
+          <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#38bdf8"></span>*MARK*</span>
+          <span class="leg-item"><span class="leg-muted-strip" aria-hidden="true"></span>Filtered</span>
+          <span class="leg-item"><span class="leg-dash-wrap" aria-hidden="true"><span class="leg-dash"></span></span>2–5 kHz target</span>
+          <span class="leg-item"><span class="leg-grad leg-grad-rdbu" aria-hidden="true"></span><span>[-5, +12] dB</span></span>
         </div>
         <div class="canvas-wrap">
           <canvas id="cv-delta" class="chart" width="1280" height="356"></canvas>
@@ -527,7 +610,11 @@
       <section class="panel">
         <div class="panel-head">
           <h2>1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)</h2>
-          <span class="meta" id="meta-l90">Contrast [-88, -65] dBFS · Cyan frame = 2–5 kHz target · คลิก/แตะเพื่อดูสเปกตรัมรายนาที</span>
+          <span class="meta">คลิก/แตะเพื่อดูสเปกตรัมรายนาที</span>
+        </div>
+        <div class="legend-row" id="legend-l90">
+          <span class="leg-item"><span class="leg-grad leg-grad-magma" aria-hidden="true"></span><span>Contrast <span id="l90-range-val">[-88, -65] dBFS</span></span></span>
+          <span class="leg-item"><span class="leg-dash-wrap" aria-hidden="true"><span class="leg-dash"></span></span>2–5 kHz target</span>
         </div>
         <div class="canvas-wrap">
           <canvas id="cv-l90" class="chart" width="1280" height="340"></canvas>
@@ -538,7 +625,11 @@
       <section class="panel">
         <div class="panel-head">
           <h2>Battery Voltage, Ambient Temp &amp; Relative Humidity (SHTC3)</h2>
-          <span class="meta">Orange = Temp (°C) · Teal = RH (%) · Blue = VBAT (mV)</span>
+        </div>
+        <div class="legend-row" id="legend-env">
+          <span class="leg-item"><span class="leg-line" aria-hidden="true" style="background:#f97316"></span>Temp (°C)</span>
+          <span class="leg-item"><span class="leg-line" aria-hidden="true" style="background:#14b8a6"></span>RH (%)</span>
+          <span class="leg-item"><span class="leg-line" aria-hidden="true" style="background:#3b82f6"></span>VBAT (mV)</span>
         </div>
         <div class="canvas-wrap">
           <canvas id="cv-env" class="chart" width="1280" height="220"></canvas>
@@ -1781,9 +1872,9 @@
       const cmap = isDelta ? CMAP_RDBU_R : CMAP_MAGMA;
 
       if (!isDelta) {
-        $("meta-l90").textContent = `Contrast [${vmin.toFixed(0)}, ${vmax.toFixed(0)}] ${unitLbl} · Cyan = 2–5 kHz · คลิก/แตะเพื่อดูสเปกตรัมรายนาที`;
+        $("l90-range-val").textContent = `[${vmin.toFixed(0)}, ${vmax.toFixed(0)}] ${unitLbl}`;
       } else {
-        $("meta-delta").textContent = `Quiet baseline: ${parsed.quietLabel} · Top: Red=Mode A, Orange=Mode B, Cyan=*MARK*, Muted=Filtered · [-5, +12] dB`;
+        $("delta-quiet-val").textContent = parsed.quietLabel;
       }
 
       // Fill plot background with gray so unrecorded hours & power-off gaps appear cleanly
@@ -2305,18 +2396,150 @@
       }
       const qaH = hasQa && wrappedQaLines.length ? (18 + wrappedQaLines.length * qaLH) : 0;
 
+      const drawCanvasLegend = (items, startX, startY, maxRightX) => {
+        ctx.save();
+        ctx.font = "11.5px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        let lx = startX;
+        let ly = startY;
+        const rowH = 19;
+        const gapX = 14;
+        for (const it of items) {
+          let symW = 0;
+          if (it.kind === "swatch") symW = 11;
+          else if (it.kind === "line") symW = 18;
+          else if (it.kind === "dash") symW = 22;
+          else if (it.kind === "grad") symW = 38;
+          else if (it.kind === "muted") symW = 24;
+          else if (it.kind === "pill") symW = 0;
+          const tw = ctx.measureText(it.label).width;
+          const itemW = it.kind === "pill" ? (tw + 14) : (symW + (symW > 0 ? 5 : 0) + tw);
+          if (lx > startX && lx + itemW > maxRightX) {
+            lx = startX;
+            ly += rowH;
+          }
+          const midY = ly + 7;
+          if (it.kind === "pill") {
+            ctx.fillStyle = dark ? "#1c232d" : "#f0f3f6";
+            ctx.strokeStyle = dark ? "#30363d" : "#d0d7de";
+            ctx.lineWidth = 1;
+            ctx.fillRect(lx, midY - 8, itemW, 16);
+            ctx.strokeRect(lx, midY - 8, itemW, 16);
+            ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
+            ctx.fillText(it.label, lx + 7, midY + 0.5);
+          } else {
+            if (it.kind === "swatch") {
+              ctx.fillStyle = it.color;
+              ctx.fillRect(lx, midY - 5.5, 11, 11);
+              ctx.strokeStyle = "rgba(128,128,128,0.45)";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(lx, midY - 5.5, 11, 11);
+            } else if (it.kind === "line") {
+              ctx.fillStyle = it.color;
+              ctx.fillRect(lx, midY - 1.5, 18, 3);
+            } else if (it.kind === "dash") {
+              ctx.fillStyle = "#161b22";
+              ctx.fillRect(lx, midY - 4.5, 22, 9);
+              ctx.strokeStyle = dark ? "#30363d" : "#d0d7de";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(lx, midY - 4.5, 22, 9);
+              ctx.save();
+              ctx.strokeStyle = "#00e5ff";
+              ctx.lineWidth = 2;
+              ctx.setLineDash([4, 3]);
+              ctx.beginPath();
+              ctx.moveTo(lx + 3, midY);
+              ctx.lineTo(lx + 19, midY);
+              ctx.stroke();
+              ctx.restore();
+            } else if (it.kind === "grad") {
+              const g = ctx.createLinearGradient(lx, 0, lx + 38, 0);
+              it.stops.forEach(([pos, col]) => g.addColorStop(pos, col));
+              ctx.fillStyle = g;
+              ctx.fillRect(lx, midY - 5, 38, 10);
+              ctx.strokeStyle = dark ? "#30363d" : "#d0d7de";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(lx, midY - 5, 38, 10);
+            } else if (it.kind === "muted") {
+              const cols = ["#22d3ee", "#3b82f6", "#6366f1", "#eab308", "#94a3b8", "#ec4899"];
+              ctx.save();
+              ctx.globalAlpha = 0.72;
+              cols.forEach((c, idx) => {
+                ctx.fillStyle = c;
+                ctx.fillRect(lx + idx * 4, midY - 4.5, 4, 9);
+              });
+              ctx.restore();
+              ctx.strokeStyle = "rgba(128,128,128,0.45)";
+              ctx.lineWidth = 1;
+              ctx.strokeRect(lx, midY - 4.5, 24, 9);
+            }
+            ctx.fillStyle = dark ? "#8b949e" : "#59636e";
+            ctx.fillText(it.label, lx + symW + 5, midY + 0.5);
+          }
+          lx += itemW + gapX;
+        }
+        ctx.restore();
+      };
+
+      const RDBU_STOPS = [[0.0, "#053061"], [0.34, "#67a9cf"], [0.5, "#f7f7f7"], [0.78, "#ef8a62"], [1.0, "#67001f"]];
+      const MAGMA_STOPS = [[0.0, "#000004"], [0.2, "#251159"], [0.42, "#721f81"], [0.64, "#b63679"], [0.82, "#f1605d"], [1.0, "#fcfdbf"]];
+      const l90RangeTxt = $("l90-range-val").textContent || "[-88, -65] dBFS";
+      const quietTxt = $("delta-quiet-val").textContent || "--";
+
       const panels = [
-        { title: "Event Classification Swimlane (Classifier v3.4 SSoT)", meta: "Red=Mode A · Orange=Mode B · Cyan=Pump · Blue=Fountain · Indigo=Rain/Spray · Yellow=Cicada · Slate=AC/Trk · Pink=Insect", cv: $("cv-swim") },
-        { title: "Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence", meta: $("meta-delta").textContent, cv: $("cv-delta") },
+        {
+          title: "Event Classification Swimlane (Classifier v3.4 SSoT)",
+          legend: [
+            { kind: "swatch", color: "#dc2626", label: "Mode A (2k+4k)" },
+            { kind: "swatch", color: "#f97316", label: "Mode B (High-Fire / Broad)" },
+            { kind: "swatch", color: "#22d3ee", label: "Pump" },
+            { kind: "swatch", color: "#3b82f6", label: "Fountain" },
+            { kind: "swatch", color: "#6366f1", label: "Rain/Spray" },
+            { kind: "swatch", color: "#eab308", label: "Cicada" },
+            { kind: "swatch", color: "#94a3b8", label: "AC/Trk" },
+            { kind: "swatch", color: "#ec4899", label: "Insect" },
+          ],
+          cv: $("cv-swim"),
+        },
+        {
+          title: "Delta L90 vs Quiet Baseline (+dB = Louder) — Primary Evidence",
+          legend: [
+            { kind: "pill", label: `Quiet baseline: ${quietTxt}` },
+            { kind: "swatch", color: "#dc2626", label: "Mode A" },
+            { kind: "swatch", color: "#f97316", label: "Mode B" },
+            { kind: "swatch", color: "#38bdf8", label: "*MARK*" },
+            { kind: "muted", label: "Filtered" },
+            { kind: "dash", label: "2–5 kHz target" },
+            { kind: "grad", stops: RDBU_STOPS, label: "[-5, +12] dB" },
+          ],
+          cv: $("cv-delta"),
+        },
       ];
       if (hasSlice) {
-        panels.push({ title: $("slice-title").textContent, meta: "", cv: $("cv-slice") });
+        panels.push({ title: $("slice-title").textContent, legend: null, cv: $("cv-slice") });
       }
-      panels.push({ title: "1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)", meta: $("meta-l90").textContent, cv: $("cv-l90") });
-      panels.push({ title: "Battery Voltage, Ambient Temp & Relative Humidity (SHTC3)", meta: "Orange = Temp (°C) · Teal = RH (%) · Blue = VBAT (mV)", cv: $("cv-env") });
+      panels.push({
+        title: "1/3-Octave L90 Spectrogram (Raw Level · 63 Hz – 20 kHz)",
+        legend: [
+          { kind: "grad", stops: MAGMA_STOPS, label: `Contrast ${l90RangeTxt}` },
+          { kind: "dash", label: "2–5 kHz target" },
+        ],
+        cv: $("cv-l90"),
+      });
+      panels.push({
+        title: "Battery Voltage, Ambient Temp & Relative Humidity (SHTC3)",
+        legend: [
+          { kind: "line", color: "#f97316", label: "Temp (°C)" },
+          { kind: "line", color: "#14b8a6", label: "RH (%)" },
+          { kind: "line", color: "#3b82f6", label: "VBAT (mV)" },
+        ],
+        cv: $("cv-env"),
+      });
 
+      const panelHeadH = (p) => (p.legend && p.legend.length ? 46 : secHead);
       let totalH = pad + headerH + kpiH + (qaH > 0 ? qaH + gap : 0) + gap;
-      for (const p of panels) totalH += secHead + p.cv.height + gap;
+      for (const p of panels) totalH += panelHeadH(p) + p.cv.height + gap;
       totalH += pad;
 
       out.width = W;
@@ -2376,18 +2599,16 @@
       }
 
       for (const p of panels) {
+        const ph = panelHeadH(p);
         ctx.fillStyle = dark ? "#e6edf3" : "#1f2328";
         ctx.font = "bold 14px system-ui, sans-serif";
-        ctx.fillText(p.title, pad, y + 4);
-        if (p.meta) {
-          ctx.fillStyle = dark ? "#8b949e" : "#59636e";
-          ctx.font = "12px system-ui, sans-serif";
-          ctx.textAlign = "right";
-          ctx.fillText(p.meta, W - pad, y + 5);
-          ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(p.title, pad, y + 3);
+        if (p.legend && p.legend.length) {
+          drawCanvasLegend(p.legend, pad, y + 23, W - pad);
         }
-        ctx.drawImage(p.cv, pad, y + secHead);
-        y += secHead + p.cv.height + gap;
+        ctx.drawImage(p.cv, pad, y + ph);
+        y += ph + p.cv.height + gap;
       }
 
       const stem = (file.replace(/\.csv$/i, "") || renderedDate).replace(/\.csv$/i, "");
