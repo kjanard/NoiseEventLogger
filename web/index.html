@@ -532,7 +532,7 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">Burner Target (Classifier v3.4)</div>
+          <div class="label">Burner Target (Classifier v3.5)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
@@ -552,8 +552,8 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Event Classification Swimlane (Classifier v3.4 SSoT)</h2>
-          <span class="meta" id="meta-swim">Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
+          <h2>Event Classification Swimlane (Classifier v3.5 SSoT)</h2>
+          <span class="meta" id="meta-swim">Day Low-Fire + Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
         </div>
         <div class="legend-row">
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
@@ -1117,7 +1117,7 @@
         return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
       };
 
-      // Classifier v3.4 SSoT — 1. Quiet Baseline & Insect Anchoring
+      // Classifier v3.5 SSoT — 1. Quiet Baseline & Insect Anchoring
       // Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insect bursts)
       const nRows = rows.length;
       const win = Math.min(30, nRows);
@@ -1161,8 +1161,30 @@
       const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
       const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
 
-      // Classifier v3.4 SSoT (Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A)
+      // Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet)
       const MODE_B_MIN_RUN = 3;
+      const V35_EPS = 1e-6;
+      const V35_FNT_CTX_MS = 20 * 60 * 1000;
+
+      // Context-window helper: returns 1 for rows within +/- winMs of any anchor row (matches Python searchsorted)
+      const withinMsOfAnchors = (anchorFlags, winMs) => {
+        const out = new Uint8Array(nRows);
+        const aTimes = [];
+        for (let i = 0; i < nRows; i++) if (anchorFlags[i]) aTimes.push(rows[i].tMs);
+        if (!aTimes.length) return out;
+        let ptr = 0;
+        const nA = aTimes.length;
+        for (let i = 0; i < nRows; i++) {
+          const t = rows[i].tMs;
+          while (ptr < nA && aTimes[ptr] < t) ptr++;
+          if (ptr < nA && (aTimes[ptr] - t) <= winMs) {
+            out[i] = 1;
+          } else if (ptr > 0 && (t - aTimes[ptr - 1]) <= winMs) {
+            out[i] = 1;
+          }
+        }
+        return out;
+      };
 
       // Centered 5-row rolling median helper (matches pandas rolling(5, center=True, min_periods=1).median())
       const centeredMed5 = (arr) => {
@@ -1348,8 +1370,9 @@
         if (heavyAc || diesel) isAcTrkArr[i] = 1;
       }
 
-      // 3.3 Burner Mode A (Resonant 2k+4k, Fountain-Invariant + v3.4 Night Quiet 21:00-05:59)
-      const modeARaw = new Uint8Array(nRows);
+      // 3.3 Burner Mode A (v3.4 Resonant + Night Quiet + v3.5 Clean Daytime Low-Fire + Context-Gated Fountain-Aware F2)
+      const modeACleanRaw = new Uint8Array(nRows);
+      const modeAFntLowfireRaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) {
         if (isPumpArr[i] || isRainArr[i]) continue;
         const hr = hrArr[i];
@@ -1368,18 +1391,55 @@
           r4_10Arr[i] >= 1.5 &&
           d2kArr[i] <= 4.5 &&
           d4kArr[i] <= 5.5;
-        const hitA =
+        const hitV34 =
           (r2_25Arr[i] >= 0.9 && r4_25Arr[i] >= 2.2 && r4_5Arr[i] >= 0.8 && r4_10Arr[i] >= 0.7 && l4kArr[i] >= -81.5 && d2kArr[i] <= 4.5 && d4kArr[i] <= 6.5) ||
           (rows[i].alert && r2_25Arr[i] >= 0.4 && r4_25Arr[i] >= 2.0 && r4_5Arr[i] >= 0.8 && d2kArr[i] <= 4.5) ||
           modeANightQuiet;
-        if (hitA) modeARaw[i] = 1;
-      }
-      const isModeAArr = persistFilter(modeARaw, 4, 3);
 
-      // 3.4 Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard)
-      const modeBRaw = new Uint8Array(nRows);
+        // v3.5 Clean Daytime Low-Fire (clean ambient ONLY: dl_10k < 2.0 - EPS, l90_4k >= -82.0 - EPS)
+        let hitDayLowfire = false;
+        if (!isAcTrkArr[i] && dl10kArr[i] < (2.0 - V35_EPS) && l4kArr[i] >= (-82.0 - V35_EPS)) {
+          const strictDay =
+            dl4kArr[i] >= (5.0 - V35_EPS) &&
+            r2_25Arr[i] >= (1.0 - V35_EPS) &&
+            r4_25Arr[i] >= (1.2 - V35_EPS) &&
+            r4_5Arr[i] >= (1.5 - V35_EPS) &&
+            r4_10Arr[i] >= (3.0 - V35_EPS) &&
+            d2kArr[i] <= (4.5 + V35_EPS) &&
+            d4kArr[i] <= (6.0 + V35_EPS);
+          const weak2kDay =
+            dl4kArr[i] >= (5.0 - V35_EPS) &&
+            r2_25Arr[i] >= (0.5 - V35_EPS) &&
+            r4_25Arr[i] >= (1.2 - V35_EPS) &&
+            r4_5Arr[i] >= (1.8 - V35_EPS) &&
+            r4_10Arr[i] >= (3.5 - V35_EPS) &&
+            d2kArr[i] <= (5.0 + V35_EPS) &&
+            d4kArr[i] <= (6.5 + V35_EPS);
+          hitDayLowfire = strictDay || weak2kDay;
+        }
+        if (hitV34 || hitDayLowfire) modeACleanRaw[i] = 1;
+
+        // v3.5 Moderate Fountain-Aware Low-Fire candidate (Variant F2: context-gated +/- 20 min)
+        if (
+          !isAcTrkArr[i] &&
+          dl10kArr[i] >= (2.0 - V35_EPS) &&
+          dl10kArr[i] < (5.0 - V35_EPS) &&
+          dl4kArr[i] >= (5.5 - V35_EPS) &&
+          r4_63Arr[i] >= (-0.2 - V35_EPS) &&
+          r4_5Arr[i] >= (1.4 - V35_EPS) &&
+          r4_25Arr[i] >= (1.0 - V35_EPS) &&
+          r2_25Arr[i] >= (0.2 - V35_EPS) &&
+          r4_10Arr[i] >= (2.5 - V35_EPS) &&
+          d4kArr[i] <= (6.5 + V35_EPS)
+        ) {
+          modeAFntLowfireRaw[i] = 1;
+        }
+      }
+
+      // 3.4 Mode B raw base (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard)
+      const modeBBaseRaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) {
-        if (isPumpArr[i] || isRainArr[i] || isModeAArr[i]) continue;
+        if (isPumpArr[i] || isRainArr[i]) continue;
         const hr = hrArr[i];
         const isDawn = hr >= 6 && hr < 8;
         const steadyOk = isDawn
@@ -1393,9 +1453,32 @@
           (r4_63Arr[i] >= 0.5 || r4_10Arr[i] >= 5.5) &&
           steadyOk
         ) {
-          modeBRaw[i] = 1;
+          modeBBaseRaw[i] = 1;
         }
       }
+
+      // Pass 1: clean Mode A (v3.4 + day_lowfire) & Mode B -> +/- 20 min non-fountain anchors
+      const isModeAPre = persistFilter(modeACleanRaw, 4, 3);
+      const modeBPreRaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) if (modeBBaseRaw[i] && !isModeAPre[i]) modeBPreRaw[i] = 1;
+      const isModeBPre = persistFilter(modeBPreRaw, MODE_B_MIN_RUN, 2);
+
+      const cleanAnchors = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if ((isModeAPre[i] || isModeBPre[i]) && dl10kArr[i] < (2.0 - V35_EPS)) {
+          cleanAnchors[i] = 1;
+        }
+      }
+      const inCtx20m = withinMsOfAnchors(cleanAnchors, V35_FNT_CTX_MS);
+
+      // Final pass: OR context-gated fountain low-fire into modeARaw -> final persistFilter(4, 3) & Mode B
+      const modeARaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (modeACleanRaw[i] || (modeAFntLowfireRaw[i] && inCtx20m[i])) modeARaw[i] = 1;
+      }
+      const isModeAArr = persistFilter(modeARaw, 4, 3);
+      const modeBRaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) if (modeBBaseRaw[i] && !isModeAArr[i]) modeBRaw[i] = 1;
       const isModeBArr = persistFilter(modeBRaw, MODE_B_MIN_RUN, 2);
 
       // 3.5-3.7 Fountain, Nocturnal Insect, Cicada & AC/Trk + Primary Human-Readable Tags
@@ -1410,7 +1493,8 @@
         const isModeA = isModeAArr[i] === 1;
         const isModeB = isModeBArr[i] === 1;
         const isBurner = isModeA || isModeB;
-        const isFountain = dl10kArr[i] >= 2.0 && !isPump && !isRain && !isModeA && !isModeB;
+        const fntBandActive = dl10kArr[i] >= (2.0 - V35_EPS);
+        const isFountain = fntBandActive && !isPump && !isRain && !isModeA && !isModeB;
         const isInsect = !isRain && (
           dl16kArr[i] >= 10.0 ||
           dl20kArr[i] >= 10.0 ||
@@ -1432,6 +1516,7 @@
 
         r.v3Alert = isBurner;
         r.v3Mode = isModeA ? "simmer_mid" : (isModeB ? "high_fire" : "none");
+        r.fntRecov = isBurner && fntBandActive;
         r.domCleanWin = domClean;
         r.hnRain = isRain;
         r.hnPump = isPump;
@@ -1446,21 +1531,21 @@
         if (isPump) pumpTotal++;
         if (isRain) rainTotal++;
         if (isFountain) fountainTotal++;
-        if (isFountain || (isBurner && dl10kArr[i] >= 2.0)) fountainActiveTotal++;
+        if (isFountain || r.fntRecov) fountainActiveTotal++;
 
         if (isBurner) {
           v3Total++;
-          if (dl10kArr[i] >= 2.0) fntRecov++;
+          if (r.fntRecov) fntRecov++;
           if (isModeA) {
             v3ModeA++;
             r.clsKind = "mode_a";
-            r.clsTag = dl10kArr[i] >= 2.0
+            r.clsTag = r.fntRecov
               ? "TARGET: Burner Mode A (2k+4k · Fnt-Recov)"
               : "TARGET: Burner Mode A (2k+4k)";
           } else {
             v3ModeB++;
             r.clsKind = "mode_b";
-            r.clsTag = dl10kArr[i] >= 2.0
+            r.clsTag = r.fntRecov
               ? "TARGET: Burner Mode B (High-Fire · Fnt-Recov)"
               : "TARGET: Burner Mode B (High-Fire / Broad)";
           }
@@ -1922,7 +2007,7 @@
             ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
             ctx.globalAlpha = 1.0;
           }
-          // Bottom sub-strip (y=11..21): Confirmed Burner v3.4 (Dark Red = Mode A, Orange = Mode B)
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.5 (Dark Red = Mode A, Orange = Mode B)
           if (r.v3Alert) {
             ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
             ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
@@ -2376,7 +2461,7 @@
 
       const kpiDefs = [
         { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.4)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.5)", v: $("v-alert").textContent, s: $("s-alert").textContent },
         { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
         { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
       ];
@@ -2497,7 +2582,7 @@
 
       const panels = [
         {
-          title: "Event Classification Swimlane (Classifier v3.4 SSoT)",
+          title: "Event Classification Swimlane (Classifier v3.5 SSoT)",
           legend: [
             { kind: "swatch", color: "#dc2626", label: "Mode A (2k+4k)" },
             { kind: "swatch", color: "#f97316", label: "Mode B (High-Fire / Broad)" },

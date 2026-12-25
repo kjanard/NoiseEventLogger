@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """
-Classifier v3.4 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
+Classifier v3.5 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
 
 Runs both the browser JavaScript classifier (via Node.js VM sandbox) and the Python
 RuleBasedTwinPeakClassifier across all daily CSV logs in logs/*.csv (or CLI-specified files)
 and asserts 100.00% row-by-row and count parity across:
   - Quiet Baseline window & all band levels
-  - Mode A (including v3.4 Night Quiet 21:00-05:59 branch), Mode B, Fnt-Recov,
-    Own Pump, Fountain, Rain/Spray, Cicada, AC/Trk, Insect
-  - Regression assertions: 2026-12-22.csv = 36m Mode A (22:06-23:04), 0 FP elsewhere,
-    and 0 regressions across all other 23 historical logs.
+  - Mode A (v3.4 + Night Quiet 21:00-05:59 + v3.5 Clean Daytime Low-Fire + v3.5 Context-Gated
+    Fountain-Aware Low-Fire +/-20m), Mode B, Fnt-Recov, Own Pump, Fountain, Rain/Spray,
+    Cicada, AC/Trk, Insect
+  - Regression assertions:
+      * All historical negative controls = 0m (`2026-11-28`, `12-02`, `12-04`, `12-05`, `12-17`, `12-23`)
+      * `2026-12-22.csv` = 36m Mode A (`22:06-23:04`, 0 FP elsewhere)
+      * `2026-12-25.csv` = 0m before `14:57`, >= 64m Mode A on `14:57+`
 """
 
 from __future__ import annotations
@@ -33,32 +36,33 @@ from acoustic_classifier import (  # noqa: E402
     compute_v33_quiet_baseline,
 )
 
-# Expected v3.4 SSoT (Mode A, Mode B) minutes across the 24-day historical regression suite
+# Expected v3.5 SSoT (Mode A, Mode B) minutes across the 25 completed historical logs
 EXPECTED_MODE_AB: dict[str, tuple[int, int]] = {
     "2026-11-28.csv": (0, 0),
-    "2026-11-29.csv": (62, 0),
+    "2026-11-29.csv": (82, 0),
     "2026-12-01.csv": (176, 0),
     "2026-12-02.csv": (0, 0),
-    "2026-12-03.csv": (11, 0),
+    "2026-12-03.csv": (24, 0),
     "2026-12-04.csv": (0, 0),
     "2026-12-05.csv": (0, 0),
-    "2026-12-06.csv": (50, 8),
-    "2026-12-08.csv": (9, 14),
+    "2026-12-06.csv": (62, 8),
+    "2026-12-08.csv": (10, 14),
     "2026-12-09.csv": (0, 3),
-    "2026-12-10.csv": (26, 19),
+    "2026-12-10.csv": (29, 19),
     "2026-12-11.csv": (27, 18),
     "2026-12-12.csv": (0, 13),
     "2026-12-13.csv": (0, 10),
-    "2026-12-14.csv": (147, 5),
+    "2026-12-14.csv": (161, 5),
     "2026-12-15.csv": (14, 4),
     "2026-12-16.csv": (0, 8),
     "2026-12-17.csv": (0, 0),
-    "2026-12-18.csv": (90, 19),
-    "2026-12-19.csv": (200, 31),
+    "2026-12-18.csv": (91, 19),
+    "2026-12-19.csv": (211, 31),
     "2026-12-20.csv": (0, 30),
     "2026-12-21.csv": (0, 4),
     "2026-12-22.csv": (36, 0),
     "2026-12-23.csv": (0, 0),
+    "2026-12-24.csv": (55, 5),
 }
 
 NODE_HARNESS = r"""
@@ -77,18 +81,23 @@ const sandbox = {
     getElementById: () => ({ addEventListener: () => {}, className: "", hidden: true, style: {} }),
     addEventListener: () => {},
   },
-  window: { addEventListener: () => {} },
+  window: { addEventListener: () => {}, location: { hash: "", pathname: "/", search: "" }, history: { replaceState: () => {} } },
   localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
   matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+  URLSearchParams,
   fetch: async () => ({ ok: false, status: 500 }),
   console, Math, Date, Number, String, Array, Object, Set, Map,
   Float64Array, Float32Array, Uint8Array, Int32Array, Int16Array,
   isNaN, isFinite, parseInt, parseFloat, encodeURIComponent,
 };
 const testable = jsCode.replace(
-  /const saved = localStorage\.getItem\(STORAGE_KEY\);[\s\S]*?\}\)\(\);/,
+  /const hashToken = consumeHashToken\(\);[\s\S]*?\}\)\(\);/,
   "globalThis.__parseCsv = parseCsv;\n})();"
 );
+if (!testable.includes("globalThis.__parseCsv")) {
+  throw new Error("Failed to instrument web/index.html bootstrap block");
+}
 vm.runInNewContext(testable, sandbox);
 const parseCsv = sandbox.__parseCsv;
 
@@ -101,9 +110,10 @@ for (const p of csvPaths) {
     nRows: rows.length,
     quietLabel: res.quietLabel,
     quiet: Array.from(res.quiet),
+    v3Stats: res.v3Stats,
     modeA: rows.map(r => (r.v3Alert && r.v3Mode === "simmer_mid") ? 1 : 0),
     modeB: rows.map(r => (r.v3Alert && r.v3Mode === "high_fire") ? 1 : 0),
-    fntRecov: rows.map(r => (r.v3Alert && r.dl10k >= 2.0) ? 1 : 0),
+    fntRecov: rows.map(r => r.fntRecov ? 1 : 0),
     pump: rows.map(r => r.hnPump ? 1 : 0),
     fountain: rows.map(r => r.hnFountain ? 1 : 0),
     rain: rows.map(r => r.hnRain ? 1 : 0),
@@ -158,6 +168,7 @@ def run_python_classifier(csv_path: Path) -> dict:
     alerts = det["hf_alert"].to_numpy(dtype=bool)
     return {
         "nRows": len(df),
+        "lastTs": str(df["ts"].iloc[-1]),
         "tsHm": df["ts_dt"].dt.strftime("%H:%M").tolist(),
         "quietLabel": quiet_label,
         "quiet": quiet_vec.tolist(),
@@ -226,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
             if mism > 0:
                 print(f"  [MISMATCH] {p.name} {k}: JS={sum(js_r[k])}m PY={sum(py_r[k])}m row_diffs={mism}")
                 diffs += mism
+        if js_r["v3Stats"]["fntRecov"] != sum(py_r["fntRecov"]):
+            print(f"  [MISMATCH] {p.name} v3Stats.fntRecov JS={js_r['v3Stats']['fntRecov']} PY={sum(py_r['fntRecov'])}")
+            diffs += 1
 
         ma, mb = sum(py_r["modeA"]), sum(py_r["modeB"])
         reg_str = "-"
@@ -249,6 +263,19 @@ def main(argv: list[str] | None = None) -> int:
                 reg_str = "FAIL"
                 all_ok = False
 
+        if p.name == "2026-12-25.csv":
+            pre_1457 = sum(
+                1
+                for hm, a, b in zip(py_r["tsHm"], py_r["modeA"], py_r["modeB"])
+                if (a or b) and hm < "14:57"
+            )
+            if pre_1457 == 0 and ma >= 64:
+                reg_str = "OK"
+            else:
+                reg_str = "FAIL"
+                print(f"  [REGRESSION] 2026-12-25.csv check failed: pre_1457={pre_1457}, ma={ma}, mb={mb}")
+                all_ok = False
+
         if diffs > 0:
             all_ok = False
         total_diffs += diffs
@@ -260,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if all_ok:
         print(
-            f"\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.4 SSoT parity "
+            f"\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.5 SSoT parity "
             f"({total_rows:,} rows across {len(csv_paths)} files, {total_diffs} diffs)!"
         )
         return 0

@@ -663,7 +663,7 @@ def plot_executive_summary(
     ax_gantt.set_ylim(-0.55, n_lanes + top_pad)
     ax_gantt.grid(True, axis="x", linestyle=":", alpha=0.35, zorder=0)
     ax_gantt.set_title(
-        "Event Classification Swimlane (Dual-Mode v3.2 Burner Target vs Automatically Filtered Ambient Sources)",
+        "Event Classification Swimlane (Classifier v3.5 SSoT Burner Target vs Automatically Filtered Ambient Sources)",
         loc="left",
         fontsize=10.8,
         fontweight="bold",
@@ -1425,16 +1425,13 @@ def write_markdown_report(
     lines.append("")
     lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
-        f"> เกณฑ์ตรวจจับ **Dual-Mode Gas Burner (`v3.2` SSoT ตรงกับ `config.h` และ Web Dashboard)** — ใช้ `prom_4k = l90_4k - 0.5*(l90_2k5 + l90_10k)` (ไม่ถูกรบกวนจากแมลง 16 kHz) ร่วมกับเงื่อนไขกันพื้นน้ำ/ทำความสะอาด `l90_10k <= {BURNER_MAX_10K_DBFS:.1f} dBFS` และตัวคัดออกทางฟิสิกส์ 5 ชนิด (ฝนตกหนัก, ฉีดน้ำแรงดันสูง, จั๊กจั่น 3.15 kHz, คอยล์ร้อนแอร์หนัก, รถขยะดีเซล):"
+        "> เกณฑ์ตรวจจับ **Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware ±20m + Own-Pump + Rain-Aware + Night Quiet 21:00–05:59 — 100% Bit-Exact Parity กับ Web Cloud Viewer)** — ใช้ 30-row Quiet Baseline (`(1k+4k+10k)/3` + 15th-percentile insect anchoring) และลำดับคัดแยก Rain/Spray → Own Pump → AC/Trk → Burner Mode A → Burner Mode B → Fountain → Insect:"
     )
     lines.append(
-        f"> - **Mode A (`simmer_mid` — Twin-Peak 2k+4k, persist ≥ `{PERSIST_MIN_HITS}`m, gap ≤ `{PERSIST_MAX_GAP_MINS}`m):** `l90_4k >= {MODE_A_MIN_4K_DBFS:.1f}`, `4k - 2.5k >= {MODE_A_MIN_D4_25_DB:.1f}`, `prom_4k >= {MODE_A_MIN_PROM_4K_DB:.1f}`, `2k - 2.5k >= {MODE_A_MIN_D2_25_DB:.1f} dB` (ไม่จำกัด crest เพื่อไม่ให้รถ/นกผ่านชั่วคราวตัดนาทีต้มจริง)"
+        "> - **Mode A (`simmer_mid` — Resonant 2k+4k, persist ≥ `4`m, gap ≤ `3`m):** Core Fountain-Invariant (`4k >= -81.5`, `r2_25 >= 0.9`, `r4_25 >= 2.2`, `r4_5 >= 0.8`, `r4_10 >= 0.7`, `d2k <= 4.5`, `d4k <= 6.5`), On-Device Assist (`hf_alert == 1`), Night Quiet (`21:00–05:59`, `4k >= -84.5`, `dl_4k >= 2.5`), **Daytime Low-Fire** (clean `dl_10k < 2.0`, `4k >= -82.0`, `dl_4k >= 5.0` strict/weak-2k M-shape), และ **Context-Gated Fountain-Aware Low-Fire** (`2.0 <= dl_10k < 5.0`, `dl_4k >= 5.5`, `r4_63 >= -0.2`, `r4_5 >= 1.4`, ภายใน `±20` นาทีจาก Mode A/B ที่ยืนยันแล้ว)"
     )
     lines.append(
-        f"> - **Mode B (`high_fire` — High-Fire Peak / Causal-5m Broadband Daytime):** "
-        f"(B1 Peak ≥ `{PERSIST_MIN_HITS}`m: `4k >= {MODE_B_MIN_4K_DBFS:.1f}`, `4k-2.5k >= {MODE_B_MIN_D4_25_DB:.1f}`, `prom_4k >= {MODE_B_MIN_PROM_4K_DB:.1f}`, `4k-5k >= {MODE_B_MIN_ROLL_4K_5K_DB:.1f}`, `4k-3.15k >= {MODE_B_MIN_DIFF_4K_3K15_DB:.1f}`, `cr4 <= {MODE_B_MAX_CREST_4K_DB:.1f}`, `cr5 <= {MODE_B_MAX_CREST_5K_DB:.1f}`) OR "
-        f"(B2 Broadband 5m-median ≥ `{PERSIST_BROAD_MIN_HITS}`m: `s4k >= {MODE_B_BROAD_MIN_4K_DBFS:.1f}`, `s2k >= {MODE_B_BROAD_MIN_2K_DBFS:.1f}`, `s4k-s10k >= {MODE_B_BROAD_MIN_4K_10K_DB:.1f}`, `s2k-s10k >= {MODE_B_BROAD_MIN_2K_10K_DB:.1f}`, `s4k-s1k6 >= {MODE_B_BROAD_MIN_4K_1K6_DB:.1f}`, `s4k-s2k >= {MODE_B_BROAD_MIN_4K_2K_DB:.1f}`, `cr4 <= {MODE_B_BROAD_MAX_CREST_4K_DB:.1f}`, `l90_63 <= {MODE_B_MAX_63_DBFS:.1f}`) OR "
-        f"(B3 Sustained Roar 5m-median ≥ `{PERSIST_ROAR_MIN_HITS}`m: `s4k >= {MODE_B_ROAR_MIN_4K_DBFS:.1f}`, `s2k >= {MODE_B_ROAR_MIN_2K_DBFS:.1f}`, `s4k-s10k >= {MODE_B_ROAR_MIN_4K_10K_DB:.1f}`, `s4k-s6k3 >= {MODE_B_ROAR_MIN_4K_6K3_DB:.1f}`, `cr4 <= {MODE_B_ROAR_MAX_CREST_4K_DB:.1f}`, `l90_63 <= {MODE_B_MAX_63_DBFS:.1f}`)"
+        "> - **Mode B (`high_fire` — High-Fire / Broad 3.15k–5k, persist ≥ `3`m, gap ≤ `2`m, Dawn Guard `06:00–08:00`):** `4k >= -78.8`, `r4_10 >= 4.0`, `r4_25 >= 3.2`, `r4_63 >= 0.5 || r4_10 >= 5.5` พร้อมเกณฑ์ความนิ่ง `d4k/d5k` และ `med5`"
     )
     lines.append("")
     lines.append(
