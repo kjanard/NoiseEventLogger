@@ -911,7 +911,7 @@
       }
     }
 
-    async function fetchFileList() {
+    async function fetchFileList(opts = {}) {
       $("status-bar").textContent = "กำลังโหลดรายการไฟล์จากเซิร์ฟเวอร์...";
       const res = await fetch("api/logs.php?action=list", { headers: apiHeaders(), cache: "no-store" });
       if (res.status === 401 || res.status === 403) {
@@ -936,7 +936,15 @@
         return false;
       }
       const data = await res.json();
-      applyAuthRoleUi(data.auth || null);
+      const auth = data.auth || null;
+      if (opts && opts.viewerOnly && (!auth || auth.role !== "viewer")) {
+        clearStoredTokens();
+        token = "";
+        applyAuthRoleUi(null);
+        showAuth("เพื่อความปลอดภัย ไม่อนุญาตให้ใช้ Admin Token ผ่านลิงก์/QR Code — กรุณาใช้ Read-Only Viewer Token เท่านั้น");
+        return false;
+      }
+      applyAuthRoleUi(auth);
       allFiles = data.files || [];
       showApp();
 
@@ -2763,11 +2771,52 @@
 
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAllCharts);
 
+    function consumeHashToken() {
+      const rawHash = (window.location && window.location.hash) ? window.location.hash.slice(1) : "";
+      if (!rawHash) return "";
+      let found = "";
+      try {
+        const hp = new URLSearchParams(rawHash);
+        const val = hp.get("token");
+        if (val) found = val.trim();
+      } catch (_) {}
+      if (found) {
+        try {
+          if (window.history && typeof window.history.replaceState === "function") {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          } else {
+            window.location.hash = "";
+          }
+        } catch (_) {}
+      }
+      return found;
+    }
+
+    async function loginWithHashToken(candidate) {
+      if (!candidate) return;
+      clearStoredTokens();
+      token = candidate;
+      const ok = await fetchFileList({ viewerOnly: true });
+      if (ok && authInfo && authInfo.role === "viewer") {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+        try {
+          if (typeof sessionStorage !== "undefined") sessionStorage.setItem(STORAGE_KEY, token);
+        } catch (_) {}
+      }
+    }
+
+    window.addEventListener("hashchange", () => {
+      const ht = consumeHashToken();
+      if (ht) loginWithHashToken(ht);
+    });
+
+    const hashToken = consumeHashToken();
     const saved = localStorage.getItem(STORAGE_KEY);
     const savedSession = (typeof sessionStorage !== "undefined") ? sessionStorage.getItem(STORAGE_KEY) : null;
-    const restored = savedSession || saved;
-    if (restored) {
-      token = restored;
+    if (hashToken) {
+      loginWithHashToken(hashToken);
+    } else if (savedSession || saved) {
+      token = savedSession || saved;
       fetchFileList();
     } else {
       showAuth();
