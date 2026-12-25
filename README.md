@@ -230,6 +230,9 @@ No more pulling the MicroSD card out every day. Deploy the lightweight `web/` di
 
 # Backfill existing local SD CSVs up to the server (idempotent, chunked, offset-verified)
 .\.venv\Scripts\python.exe tools\sync_logs.py --push logs\2026-12-06.csv
+
+# View summarized Read-Only Viewer Access Audit Log (admin token only; supports --label, --since, --exclude-ip, --raw)
+python tools\view_audit_log.py
 ```
 
 The browser viewer (`web/index.html`) asks for your read token once (viewer tokens stay in `sessionStorage`, or auto-login via `#token=` QR fragment) and runs the exact **Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A)** in-browser (`100.00%` bit-exact parity with Python verified by `tests/verify_v35_parity.py`) to render an 8-lane **Event Classification Swimlane** (`Mode A`, `Mode B`, `Pump`, `Fountain`, `Rain/Spray`, `Cicada`, `AC/Trk`, `Insect`) pixel-aligned directly above the primary **`Delta L90` Spectrogram** (`00:00–24:00` full-day axis + `Axis: 00:00–24:00 / Zoom Data` toggle), raw `L90` Spectrogram (`dBFS`/`dBSPL` aware), `Fnt-Recov` KPI counter, `◀` / `▶` day navigation (+ keyboard arrows & `Last Synced` freshness badge), `*MARK*` ground-truth pins, separated **Own Water Pump** (`>= 20m` run) & **Fountain Masking** Placement QA + Saturday `DOMESTIC_CLEANING_WINDOW` (`08:30–13:00`) context banner & battery runtime forecast, mobile touch Pointer Events with `[Class]` tags in tooltips, click/tap-to-pin **26-Band 1/3-Octave Spectrum Slice** diagnostics (`L90` + `LEQ` + `Quiet Baseline` + self-noise floor + `Δ4k`/`prom_4k`), `Temp / RH / VBAT` trend charts, and 1-click **Save PNG** snapshot export.

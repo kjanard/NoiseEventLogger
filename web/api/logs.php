@@ -9,6 +9,7 @@ declare(strict_types=1);
  *
  * - GET ?action=list[&device=<id>]
  * - GET ?action=download&device=<id>&file=<name.csv>[&download=1]
+ * - GET ?action=audit[&limit=500]  (strictly master admin token only; 403 for viewers)
  */
 
 require_once __DIR__ . '/_common.php';
@@ -135,6 +136,53 @@ if ($action === 'download') {
     }
     readfile($path);
     exit;
+}
+
+if ($action === 'audit') {
+    if ($auth['role'] !== 'admin') {
+        if ($auth['audit']) {
+            nl_audit_log($cfg, $auth['label'], 'scope_denied:audit', 403, null);
+        }
+        nl_json_response(403, [
+            'ok' => false,
+            'error' => 'insufficient_scope',
+            'message' => 'Admin token required to view access audit logs.',
+        ]);
+    }
+
+    $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 500;
+    if ($limit < 0) {
+        $limit = 0;
+    } elseif ($limit > 5000) {
+        $limit = 5000;
+    }
+
+    $auditPath = nl_audit_log_path($cfg);
+    $records = [];
+    if (is_file($auditPath) && is_readable($auditPath)) {
+        $lines = @file($auditPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if (is_array($lines)) {
+            foreach ($lines as $line) {
+                $decoded = json_decode($line, true);
+                if (is_array($decoded)) {
+                    $records[] = $decoded;
+                }
+            }
+        }
+    }
+
+    $total = count($records);
+    if ($limit > 0 && $total > $limit) {
+        $records = array_slice($records, -$limit);
+    }
+
+    nl_json_response(200, [
+        'ok' => true,
+        'total' => $total,
+        'returned' => count($records),
+        'records' => $records,
+        'server_time' => gmdate('c'),
+    ]);
 }
 
 if ($auth['audit']) {

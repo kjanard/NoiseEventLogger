@@ -474,6 +474,154 @@
       table.files-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; color: var(--muted); }
     }
 
+    /* Native modal dialog — Admin-only Viewer Access Audit Log */
+    dialog:modal {
+      overscroll-behavior: contain;
+    }
+    dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(2px);
+    }
+    dialog.audit-dialog {
+      width: min(1040px, calc(100vw - 1.5rem));
+      max-height: calc(100vh - 2.5rem);
+      margin: auto;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    dialog.audit-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    .audit-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.9rem 1.1rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+    .audit-head h1 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+    .audit-head-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .audit-head-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+    }
+    .audit-filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem;
+      padding: 0.7rem 1.1rem;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+    .audit-filters label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      color: var(--muted);
+    }
+    .audit-filters input[type="text"],
+    .audit-filters select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 0.4rem;
+      padding: 0.32rem 0.55rem;
+      font-size: 0.82rem;
+    }
+    .audit-filters input[type="text"] {
+      width: 175px;
+    }
+    .audit-body {
+      overflow: auto;
+      padding: 0.9rem 1.1rem 1.1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+    .audit-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.65rem;
+    }
+    .audit-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      padding: 0.65rem 0.8rem;
+    }
+    .audit-card .ac-lbl {
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: var(--accent);
+      margin-bottom: 0.25rem;
+    }
+    .audit-card .ac-stats {
+      font-size: 0.8rem;
+      color: var(--text);
+      margin-bottom: 0.18rem;
+    }
+    .audit-card .ac-seen {
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .audit-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+    }
+    table.audit-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+    }
+    table.audit-table th,
+    table.audit-table td {
+      padding: 0.48rem 0.65rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    table.audit-table thead th {
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      position: sticky;
+      top: 0;
+      white-space: nowrap;
+    }
+    table.audit-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+    table.audit-table td.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+    }
+    .audit-status-err {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -513,6 +661,7 @@
           <button id="btn-export-png" type="button" title="บันทึกภาพรวม Dashboard เป็นไฟล์ PNG">Save PNG</button>
           <button id="btn-refresh" type="button">Refresh</button>
           <button id="btn-download" type="button" class="primary">Download CSV</button>
+          <button id="btn-audit" type="button" data-admin-only hidden title="ดูประวัติการเข้าใช้งาน Read-Only Viewer Tokens (เฉพาะ Admin)">Audit Log</button>
           <button id="btn-logout" type="button" title="ออกจากระบบและล้าง Token ออกจากเบราว์เซอร์">Logout / Clear Token</button>
         </div>
       </header>
@@ -655,6 +804,46 @@
         </div>
       </section>
     </main>
+
+    <dialog id="audit-dialog" class="audit-dialog" closedby="any" aria-labelledby="audit-dialog-title">
+      <div class="audit-head">
+        <div>
+          <h1 id="audit-dialog-title">Viewer Access Audit Log (Admin Only)</h1>
+          <div id="audit-meta" class="audit-head-meta">กำลังโหลด...</div>
+        </div>
+        <div class="audit-head-actions">
+          <button id="btn-audit-refresh" type="button" class="btn-sm">Refresh</button>
+          <form method="dialog" style="margin:0;">
+            <button id="btn-audit-close" type="submit" class="btn-sm" autofocus>ปิด</button>
+          </form>
+        </div>
+      </div>
+      <div class="audit-filters">
+        <label>
+          Token:
+          <select id="audit-filter-label">
+            <option value="">ทั้งหมด</option>
+          </select>
+        </label>
+        <label>
+          ซ่อน IP:
+          <input id="audit-filter-excl-ip" type="text" placeholder="เช่น 203.0.113.10" autocomplete="off">
+        </label>
+        <label style="cursor:pointer;">
+          <input id="audit-group-toggle" type="checkbox" checked>
+          รวม Session (10 นาที)
+        </label>
+      </div>
+      <div class="audit-body">
+        <div id="audit-summary" class="audit-summary-grid"></div>
+        <div class="audit-table-wrap">
+          <table class="audit-table">
+            <thead id="audit-thead"></thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </dialog>
   </div>
 
   <script>
@@ -727,6 +916,8 @@
 
     let token = "";
     let authInfo = null;
+    let auditRecords = [];
+    let auditTotalServer = 0;
     let allFiles = [];
     let currentData = null;
     let currentFileMeta = null;
@@ -893,6 +1084,7 @@
     function applyAuthRoleUi(auth) {
       authInfo = auth || null;
       const isViewer = !!(authInfo && authInfo.role === "viewer");
+      const isAdmin = !!(authInfo && authInfo.role === "admin");
       const roleBadge = $("role-badge");
       if (roleBadge) {
         if (isViewer) {
@@ -906,8 +1098,18 @@
       }
       if (typeof document.querySelectorAll === "function") {
         document.querySelectorAll("[data-admin-only]").forEach((el) => {
-          el.hidden = isViewer;
+          el.hidden = !isAdmin;
         });
+      }
+      if (!isAdmin) {
+        auditRecords = [];
+        auditTotalServer = 0;
+        const dlg = $("audit-dialog");
+        if (dlg && dlg.open && typeof dlg.close === "function") dlg.close();
+        const sumEl = $("audit-summary");
+        const tbodyEl = $("audit-tbody");
+        if (sumEl) sumEl.textContent = "";
+        if (tbodyEl) tbodyEl.textContent = "";
       }
     }
 
@@ -2819,6 +3021,283 @@
       const dev = $("device-select").value, file = $("file-select").value;
       if (dev && file) downloadCsv(dev, file);
     });
+    function shortAuditDevice(ua) {
+      const s = String(ua || "");
+      if (!s) return "Unknown";
+      let osName = "Other";
+      if (s.includes("iPhone")) {
+        const m = s.match(/iPhone OS (\d+_\d+)/);
+        osName = m ? `iPhone iOS ${m[1].replace("_", ".")}` : "iPhone";
+      } else if (s.includes("iPad")) {
+        osName = "iPad";
+      } else if (s.includes("Android")) {
+        const m = s.match(/Android ([\d.]+)/);
+        osName = m ? `Android ${m[1]}` : "Android";
+      } else if (s.includes("Windows NT")) {
+        osName = "Windows";
+      } else if (s.includes("Macintosh") || s.includes("Mac OS X")) {
+        osName = "macOS";
+      } else if (s.includes("Linux")) {
+        osName = "Linux";
+      }
+      let browser = "";
+      if (s.includes("Line/")) browser = "LINE In-App";
+      else if (s.includes("Edg/")) { const m = s.match(/Edg\/(\d+)/); browser = m ? `Edge ${m[1]}` : "Edge"; }
+      else if (s.includes("CriOS/")) { const m = s.match(/CriOS\/(\d+)/); browser = m ? `Chrome ${m[1]}` : "Chrome"; }
+      else if (s.includes("Chrome/")) { const m = s.match(/Chrome\/(\d+)/); browser = m ? `Chrome ${m[1]}` : "Chrome"; }
+      else if (s.includes("Firefox/")) { const m = s.match(/Firefox\/(\d+)/); browser = m ? `Firefox ${m[1]}` : "Firefox"; }
+      else if (s.includes("Safari/")) browser = "Safari";
+      else if (s.includes("curl/")) browser = "curl";
+      return browser ? `${osName} / ${browser}` : osName;
+    }
+
+    function fmtAuditTs(tsStr) {
+      const s = String(tsStr || "");
+      if (s.length >= 19 && s[10] === "T") return `${s.slice(0, 10)} ${s.slice(11, 19)}`;
+      return s.slice(0, 19) || "-";
+    }
+
+    function fmtAuditFiles(files) {
+      if (!files.length) return "(list only)";
+      const uniq = [];
+      for (const f of files) {
+        const short = f.endsWith(".csv") ? f.slice(0, -4) : f;
+        if (!uniq.includes(short)) uniq.push(short);
+      }
+      if (uniq.length <= 5) return uniq.join(", ");
+      return `${uniq.length} วัน: ${uniq[0]} .. ${uniq[uniq.length - 1]}`;
+    }
+
+    function groupAuditSessions(records, gapMins = 10) {
+      const sessions = [];
+      for (const rec of records) {
+        const tMs = Date.parse(rec.ts || "");
+        const label = String(rec.label || "");
+        const ip = String(rec.ip || "");
+        const dev = shortAuditDevice(rec.user_agent);
+        const action = String(rec.action || "");
+        const dateReq = rec.date_requested ? String(rec.date_requested) : "";
+        const status = Number(rec.status || 0);
+        const prev = sessions.length ? sessions[sessions.length - 1] : null;
+        if (
+          prev &&
+          prev.label === label &&
+          prev.ip === ip &&
+          prev.device === dev &&
+          Number.isFinite(tMs) &&
+          Number.isFinite(prev.lastMs) &&
+          Math.abs(tMs - prev.lastMs) <= gapMins * 60000
+        ) {
+          prev.endTs = rec.ts || "";
+          prev.lastMs = tMs;
+          prev.count++;
+          if (action === "view_csv" && dateReq) prev.viewed.push(dateReq);
+          else if (action === "download_csv" && dateReq) prev.downloaded.push(dateReq);
+          else if (status >= 400) prev.errors.push(`${action}(${status})`);
+        } else {
+          sessions.push({
+            startTs: rec.ts || "",
+            endTs: rec.ts || "",
+            lastMs: tMs,
+            label,
+            ip,
+            device: dev,
+            count: 1,
+            viewed: (action === "view_csv" && dateReq) ? [dateReq] : [],
+            downloaded: (action === "download_csv" && dateReq) ? [dateReq] : [],
+            errors: status >= 400 ? [`${action}(${status})`] : [],
+          });
+        }
+      }
+      return sessions;
+    }
+
+    function renderAuditLog() {
+      const selLbl = $("audit-filter-label").value;
+      const exclRaw = $("audit-filter-excl-ip").value.trim();
+      const exclIps = new Set(exclRaw ? exclRaw.split(",").map((s) => s.trim()).filter(Boolean) : []);
+      const grouped = $("audit-group-toggle").checked;
+
+      const filtered = auditRecords.filter((r) => {
+        if (selLbl && String(r.label || "") !== selLbl) return false;
+        if (exclIps.size && exclIps.has(String(r.ip || ""))) return false;
+        return true;
+      });
+
+      $("audit-meta").textContent = `ทั้งหมดบนเซิร์ฟเวอร์ ${auditTotalServer} รายการ · แสดง ${filtered.length} รายการ (เวลา +07:00)`;
+
+      // Per-token summary cards (XSS-safe DOM nodes)
+      const sumEl = $("audit-summary");
+      sumEl.textContent = "";
+      const byLbl = new Map();
+      for (const r of filtered) {
+        const k = String(r.label || "unknown");
+        if (!byLbl.has(k)) byLbl.set(k, []);
+        byLbl.get(k).push(r);
+      }
+      for (const lbl of Array.from(byLbl.keys()).sort()) {
+        const recs = byLbl.get(lbl);
+        const ips = new Set(recs.map((r) => String(r.ip || "")));
+        let views = 0, dls = 0, errs = 0;
+        for (const r of recs) {
+          const st = Number(r.status || 0);
+          if (r.action === "view_csv" && st === 200) views++;
+          else if (r.action === "download_csv" && st === 200) dls++;
+          if (st >= 400) errs++;
+        }
+        const card = document.createElement("div");
+        card.className = "audit-card";
+        const dLbl = document.createElement("div");
+        dLbl.className = "ac-lbl";
+        dLbl.textContent = lbl;
+        const dStats = document.createElement("div");
+        dStats.className = "ac-stats";
+        dStats.textContent = `IP: ${ips.size} · ดูกราฟ: ${views} · ดาวน์โหลด: ${dls} · Err: ${errs}`;
+        const dSeen = document.createElement("div");
+        dSeen.className = "ac-seen";
+        dSeen.textContent = `ล่าสุด: ${fmtAuditTs(recs[recs.length - 1].ts)}`;
+        card.append(dLbl, dStats, dSeen);
+        sumEl.appendChild(card);
+      }
+
+      // Table header & rows (newest first)
+      const thead = $("audit-thead");
+      const tbody = $("audit-tbody");
+      thead.textContent = "";
+      tbody.textContent = "";
+
+      const makeTr = (cells, isHead) => {
+        const tr = document.createElement("tr");
+        for (const c of cells) {
+          const el = document.createElement(isHead ? "th" : "td");
+          if (typeof c === "object" && c !== null) {
+            el.textContent = c.text;
+            if (c.cls) el.className = c.cls;
+          } else {
+            el.textContent = String(c);
+          }
+          tr.appendChild(el);
+        }
+        return tr;
+      };
+
+      if (grouped) {
+        thead.appendChild(makeTr(["วัน-เวลา (+07:00)", "Token", "IP", "อุปกรณ์ / เบราว์เซอร์", "กิจกรรม"], true));
+        const sessions = groupAuditSessions(filtered, 10).reverse();
+        if (!sessions.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 5;
+          td.textContent = "ไม่พบข้อมูลตามเงื่อนไขที่เลือก";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+        for (const s of sessions) {
+          const t0 = fmtAuditTs(s.startTs);
+          const t1 = fmtAuditTs(s.endTs);
+          const win = t0 === t1 ? t0 : `${t0}..${t1.slice(11)}`;
+          const parts = [];
+          if (s.viewed.length) parts.push(`ดูกราฟ [${fmtAuditFiles(s.viewed)}]`);
+          if (s.downloaded.length) parts.push(`ดาวน์โหลด [${fmtAuditFiles(s.downloaded)}]`);
+          if (s.errors.length) parts.push(`ERR [${s.errors.join(", ")}]`);
+          if (!parts.length) parts.push("เปิดรายการ (list only)");
+          tbody.appendChild(makeTr([
+            { text: win, cls: "mono" },
+            { text: s.label, cls: "mono" },
+            { text: s.ip, cls: "mono" },
+            s.device,
+            { text: parts.join(" · "), cls: s.errors.length ? "audit-status-err" : "" },
+          ], false));
+        }
+      } else {
+        thead.appendChild(makeTr(["วัน-เวลา (+07:00)", "Token", "Action", "St", "IP", "อุปกรณ์", "ไฟล์"], true));
+        const rowsRev = filtered.slice().reverse();
+        if (!rowsRev.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 7;
+          td.textContent = "ไม่พบข้อมูลตามเงื่อนไขที่เลือก";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+        for (const r of rowsRev) {
+          const st = Number(r.status || 0);
+          tbody.appendChild(makeTr([
+            { text: fmtAuditTs(r.ts), cls: "mono" },
+            { text: String(r.label || ""), cls: "mono" },
+            { text: String(r.action || ""), cls: "mono" },
+            { text: String(st), cls: st >= 400 ? "mono audit-status-err" : "mono" },
+            { text: String(r.ip || ""), cls: "mono" },
+            shortAuditDevice(r.user_agent),
+            { text: String(r.date_requested || "-"), cls: "mono" },
+          ], false));
+        }
+      }
+    }
+
+    async function loadAuditLog() {
+      if (!authInfo || authInfo.role !== "admin") return;
+      $("audit-meta").textContent = "กำลังโหลดประวัติการเข้าใช้งานจากเซิร์ฟเวอร์...";
+      try {
+        const res = await fetch("api/logs.php?action=audit&limit=500", { headers: apiHeaders(), cache: "no-store" });
+        if (!res.ok) {
+          $("audit-meta").textContent = `โหลด Audit Log ไม่สำเร็จ (HTTP ${res.status})`;
+          return;
+        }
+        const data = await res.json();
+        auditRecords = Array.isArray(data.records) ? data.records : [];
+        auditTotalServer = Number(data.total || auditRecords.length);
+
+        const sel = $("audit-filter-label");
+        const prev = sel.value;
+        const labels = Array.from(new Set(auditRecords.map((r) => String(r.label || "")).filter(Boolean))).sort();
+        sel.textContent = "";
+        const optAll = document.createElement("option");
+        optAll.value = "";
+        optAll.textContent = "ทั้งหมด";
+        sel.appendChild(optAll);
+        for (const lbl of labels) {
+          const opt = document.createElement("option");
+          opt.value = lbl;
+          opt.textContent = lbl;
+          sel.appendChild(opt);
+        }
+        if (prev && labels.includes(prev)) sel.value = prev;
+        renderAuditLog();
+      } catch (err) {
+        $("audit-meta").textContent = `โหลด Audit Log ไม่สำเร็จ (${err && err.message ? err.message : "network error"})`;
+      }
+    }
+
+    const auditDlg = $("audit-dialog");
+    $("btn-audit").addEventListener("click", () => {
+      if (!authInfo || authInfo.role !== "admin" || !auditDlg) return;
+      if (typeof auditDlg.showModal === "function" && !auditDlg.open) {
+        auditDlg.showModal();
+      }
+      loadAuditLog();
+    });
+    $("btn-audit-refresh").addEventListener("click", loadAuditLog);
+    $("audit-filter-label").addEventListener("change", renderAuditLog);
+    $("audit-filter-excl-ip").addEventListener("input", renderAuditLog);
+    $("audit-group-toggle").addEventListener("change", renderAuditLog);
+
+    if (auditDlg && typeof auditDlg.addEventListener === "function") {
+      auditDlg.addEventListener("close", () => { auditDlg.returnValue = ""; });
+      // Light-dismiss fallback for browsers without native closedby="any" (e.g., Safari)
+      if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+        const isOutside = (e) => {
+          const r = auditDlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        auditDlg.addEventListener("pointerdown", (e) => { pressedOutside = isOutside(e); });
+        auditDlg.addEventListener("pointerup", (e) => { if (pressedOutside && isOutside(e)) auditDlg.close(); });
+      }
+    }
+
     $("btn-logout").addEventListener("click", () => {
       activeLoadSeq++;
       if (activeLoadController) {
@@ -2847,6 +3326,7 @@
 
     document.addEventListener("keydown", (e) => {
       if ($("app-view").hidden) return;
+      if (auditDlg && auditDlg.open) return;
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
       if (e.key === "ArrowLeft") { e.preventDefault(); stepDay(-1); }
