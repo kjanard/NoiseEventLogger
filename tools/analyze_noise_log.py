@@ -389,9 +389,9 @@ def plot_executive_summary(
         ax_qa.text(
             0.012,
             0.50,
-            f"PLACEMENT QA WARNING — High Local HF/Water Masking ({masking.total_mins} min / {masking.pct_window:.0f}% of window; "
+            f"PLACEMENT QA WARNING — High Local HF / Fountain / Wind Masking ({masking.total_mins} min / {masking.pct_window:.0f}% of window; "
             f"longest {masking.longest_window} [{masking.longest_run_min}m]): "
-            "Relocate mic farther from nearby water/hiss sources to avoid masking weak burner targets.",
+            "Relocate mic farther from nearby water/wind-foliage hiss sources to avoid masking weak burner targets.",
             fontsize=8.3,
             fontweight="bold",
             color="#9c4a00",
@@ -415,7 +415,7 @@ def plot_executive_summary(
         ("TARGET: Gas Burner\n(Mode A: 2k+4k)", "TARGET_CLEAN", "#c0392b", 0.54),
         ("TARGET: High-Fire Peak\n(Mode B: 3.15–5 kHz)", "TARGET_WM", "#e67e22", 0.54),
         ("Heavy A/C Condenser\n(63 & 250 Hz Load)", "Heavy A/C Condenser (63 & 250 Hz Load)", "#6c5ce7", 0.44),
-        ("Water / Rain / Hose /\nOverflow Basin", "WATER_LANE", "#0097a7", 0.44),
+        ("Fnt/Wind / Water /\nRain / Hose", "WATER_LANE", "#0097a7", 0.44),
         ("Low-Freq Traffic / A/C /\nPump (63–250 Hz)", "Low-Freq Traffic / A/C / Pump (63–250 Hz)", "#b7950b", 0.44),
         ("Crickets (8 kHz)", "Nighttime 8 kHz Insect Tones (Crickets)", "#8d6e63", 0.44),
         ("Ultrasonic (16–20 kHz)", "Evening 16–20 kHz Ultrasonic Events", "#c2185b", 0.44),
@@ -1403,12 +1403,12 @@ def write_markdown_report(
             if len(masking.windows) > 5:
                 win_list += f" และอีก {len(masking.windows) - 5} ช่วง"
             lines.append(
-                f"- **การตรวจสอบคุณภาพตำแหน่งวางไมค์ (Placement QA — `high_local_hf_masking`):** พบเสียงซ่า/น้ำใกล้ตัวแบบ Broadband (`ex_6k3 >= 4.0 dB` ร่วมกับทั้ง `10k & 12.5k > 4.0 dB` ที่ไม่ใช่เตาฟู่) "
+                f"- **การตรวจสอบคุณภาพตำแหน่งวางไมค์ (Placement QA — `high_local_hf_masking`):** พบเสียงน้ำพุ/ลมพัดใบไม้/เสียงซ่าใกล้ตัวแบบ Broadband (`ex_6k3 >= 4.0 dB` ร่วมกับทั้ง `10k & 12.5k > 4.0 dB` ที่ไม่ใช่เตาฟู่) "
                 f"รวม **`{masking.total_mins}` นาที** (`{masking.pct_window:.1f}%` ของช่วงวิเคราะห์; ช่วงต่อเนื่อง >= {MASKING_MIN_CONSEC_MINS}m: {win_list})"
             )
             lines.append("")
             lines.append(
-                "> **คำเตือน Placement QA:** High Local HF/Water Masking — แนะนำวางไมค์ให้ห่างจากแหล่งน้ำ/เสียงซ่าใกล้ตัวเพื่อไม่ให้กลบเสียงเป้าหมายระดับอ่อน"
+                "> **คำเตือน Placement QA:** High Local HF / Fountain / Wind Masking — แนะนำวางไมค์ให้ห่างจากแหล่งน้ำ/ลมพัดใบไม้เพื่อไม่ให้กลบเสียงเป้าหมายระดับอ่อน"
             )
         else:
             lines.append(
@@ -1425,7 +1425,7 @@ def write_markdown_report(
     lines.append("")
     lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
-        "> เกณฑ์ตรวจจับ **Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware ±20m + Own-Pump + Rain-Aware + Night Quiet 21:00–05:59 — 100% Bit-Exact Parity กับ Web Cloud Viewer)** — ใช้ 30-row Quiet Baseline (`(1k+4k+10k)/3` + 15th-percentile insect anchoring) และลำดับคัดแยก Rain/Spray → Own Pump → AC/Trk → Burner Mode A → Burner Mode B → Fountain → Insect:"
+        "> เกณฑ์ตรวจจับ **Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware ±20m + Own-Pump + Rain-Aware + Night Quiet 21:00–05:59 — 100% Bit-Exact Parity กับ Web Cloud Viewer)** — ใช้ 30-row Quiet Baseline (`(1k+4k+10k)/3` + 15th-percentile insect anchoring) และลำดับคัดแยก Rain/Spray → Own Pump → AC/Trk → Burner Mode A → Burner Mode B → Fountain / Wind → Insect:"
     )
     lines.append(
         "> - **Mode A (`simmer_mid` — Resonant 2k+4k, persist ≥ `4`m, gap ≤ `3`m):** Core Fountain-Invariant (`4k >= -81.5`, `r2_25 >= 0.9`, `r4_25 >= 2.2`, `r4_5 >= 0.8`, `r4_10 >= 0.7`, `d2k <= 4.5`, `d4k <= 6.5`), On-Device Assist (`hf_alert == 1`), Night Quiet (`21:00–05:59`, `4k >= -84.5`, `dl_4k >= 2.5`), **Daytime Low-Fire** (clean `dl_10k < 2.0`, `4k >= -82.0`, `dl_4k >= 5.0` strict/weak-2k M-shape), และ **Context-Gated Fountain-Aware Low-Fire** (`2.0 <= dl_10k < 5.0`, `dl_4k >= 5.5`, `r4_63 >= -0.2`, `r4_5 >= 1.4`, ภายใน `±20` นาทีจาก Mode A/B ที่ยืนยันแล้ว)"

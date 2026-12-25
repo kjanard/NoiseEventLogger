@@ -559,7 +559,7 @@
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#f97316"></span>TARGET: เตาฟู่ Mode B (High-Fire / Broad)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#22d3ee"></span>Filtered: ปั๊มน้ำบ้านตนเอง</span>
-          <span class="leg-item"><span class="leg-swatch" style="background:#3b82f6"></span>Filtered: น้ำพุบ่อปลา / Masking</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#3b82f6"></span>Filtered: น้ำพุ / ลมพัดใบไม้ (Fountain / Wind)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#6366f1"></span>Filtered: ฝนตกหนัก / ฉีดน้ำ</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#eab308"></span>Filtered: จั๊กจั่น / นก (3.15k)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#94a3b8"></span>Filtered: คอยล์ร้อนแอร์ / รถดีเซล</span>
@@ -1540,13 +1540,13 @@
             v3ModeA++;
             r.clsKind = "mode_a";
             r.clsTag = r.fntRecov
-              ? "TARGET: Burner Mode A (2k+4k · Fnt-Recov)"
+              ? "TARGET: Burner Mode A (2k+4k · Mask-Recov)"
               : "TARGET: Burner Mode A (2k+4k)";
           } else {
             v3ModeB++;
             r.clsKind = "mode_b";
             r.clsTag = r.fntRecov
-              ? "TARGET: Burner Mode B (High-Fire · Fnt-Recov)"
+              ? "TARGET: Burner Mode B (High-Fire · Mask-Recov)"
               : "TARGET: Burner Mode B (High-Fire / Broad)";
           }
           if (dl4kArr[i] > peakDelta4k) peakDelta4k = dl4kArr[i];
@@ -1561,7 +1561,7 @@
         } else if (isDiesel) {
           r.clsKind = "ac"; r.clsTag = "Filtered: รถดีเซล (Diesel Truck)";
         } else if (isFountain) {
-          r.clsKind = "fountain"; r.clsTag = "Filtered: น้ำพุบ่อปลา / Masking (Fountain)";
+          r.clsKind = "fountain"; r.clsTag = "Filtered: น้ำพุ / ลมพัดใบไม้ (Fountain / Wind)";
         } else if (isInsect) {
           r.clsKind = "insect"; r.clsTag = "Filtered: แมลงกลางคืน (8k / 16–20k)";
         } else {
@@ -1691,7 +1691,7 @@
       const partsA = [];
       if (v3Stats.total > 0) {
         partsA.push(`A:${v3Stats.modeA}m B:${v3Stats.modeB}m`);
-        partsA.push(`Fnt-Recov: ${v3Stats.fntRecov}m`);
+        partsA.push(`Mask-Recov: ${v3Stats.fntRecov}m`);
         partsA.push(`Δ4k +${v3Stats.peakDelta4k.toFixed(1)}dB`);
       } else {
         partsA.push("0 confirmed burner");
@@ -1725,7 +1725,7 @@
       const envParts = [];
       if (Number.isFinite(rhMin)) envParts.push(`RH ${rhMin.toFixed(0)}–${rhMax.toFixed(0)}%${rhMax >= 85 ? "!" : ""}`);
       if (qa.pumpWarn) envParts.push(`Pump: ${qa.pumpTotal}m`);
-      if (qa.fountainWarn) envParts.push(`Fnt: ${qa.fountainTotal}m`);
+      if (qa.fountainWarn) envParts.push(`Fnt/W: ${qa.fountainTotal}m`);
       if (!qa.pumpWarn && !qa.fountainWarn) envParts.push("QA: OK");
       if (clips > 0) envParts.push(`Clips: ${clips}`);
       $("s-env").textContent = envParts.length ? envParts.join(" · ") : "No SHTC3 data";
@@ -1747,11 +1747,11 @@
       }
       if (qa.fountainWarn) {
         bannerHtml.push(
-          `<strong>Fountain Masking:</strong> ` +
-          `น้ำพุบ่อปลาทำงาน <strong>${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%)</strong> — ใช้โหมด Fountain-Aware กู้คืนสัญญาณเตาฟู่ได้ <strong>${qa.fntRecov} min</strong>`
+          `<strong>Fountain / Wind Masking:</strong> ` +
+          `เสียงน้ำพุ/ลมพัดใบไม้ <strong>${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%)</strong> — ใช้โหมด Masking-Aware กู้คืนสัญญาณเตาฟู่ได้ <strong>${qa.fntRecov} min</strong>`
         );
         bannerPlain.push(
-          `Fountain Masking: น้ำพุบ่อปลาทำงาน ${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%) — ใช้โหมด Fountain-Aware กู้คืนสัญญาณเตาฟู่ได้ ${qa.fntRecov} min`
+          `Fountain / Wind Masking: เสียงน้ำพุ/ลมพัดใบไม้ ${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%) — ใช้โหมด Masking-Aware กู้คืนสัญญาณเตาฟู่ได้ ${qa.fntRecov} min`
         );
       }
       if (v3Stats.domCleanMins > 0) {
@@ -1831,7 +1831,7 @@
         { short: "Mode A",     color: "#dc2626", bg: dark ? "rgba(220,38,38,0.12)" : "#fef2f2", test: (r) => r.v3Alert && r.v3Mode === "simmer_mid" },
         { short: "Mode B",     color: "#f97316", bg: dark ? "rgba(249,115,22,0.12)" : "#fff7ed", test: (r) => r.v3Alert && r.v3Mode === "high_fire" },
         { short: "Pump",       color: "#22d3ee", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnPump },
-        { short: "Fountain",   color: "#3b82f6", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnFountain },
+        { short: "Fnt/Wind",   color: "#3b82f6", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnFountain },
         { short: "Rain/Spray", color: "#6366f1", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnRain },
         { short: "Cicada",     color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
         { short: "AC/Trk",     color: "#94a3b8", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && (r.hnAc || r.hnDiesel) },
@@ -2587,7 +2587,7 @@
             { kind: "swatch", color: "#dc2626", label: "Mode A (2k+4k)" },
             { kind: "swatch", color: "#f97316", label: "Mode B (High-Fire / Broad)" },
             { kind: "swatch", color: "#22d3ee", label: "Pump" },
-            { kind: "swatch", color: "#3b82f6", label: "Fountain" },
+            { kind: "swatch", color: "#3b82f6", label: "Fountain / Wind" },
             { kind: "swatch", color: "#6366f1", label: "Rain/Spray" },
             { kind: "swatch", color: "#eab308", label: "Cicada" },
             { kind: "swatch", color: "#94a3b8", label: "AC/Trk" },
