@@ -663,7 +663,7 @@ def plot_executive_summary(
     ax_gantt.set_ylim(-0.55, n_lanes + top_pad)
     ax_gantt.grid(True, axis="x", linestyle=":", alpha=0.35, zorder=0)
     ax_gantt.set_title(
-        "Event Classification Swimlane (Classifier v3.5 SSoT Burner Target vs Automatically Filtered Ambient Sources)",
+        "Event Classification Swimlane (Classifier v3.6 SSoT Burner Target vs Automatically Filtered Ambient Sources)",
         loc="left",
         fontsize=10.8,
         fontweight="bold",
@@ -1425,10 +1425,10 @@ def write_markdown_report(
     lines.append("")
     lines.append("## 2. เหตุการณ์เสียงเตาฟู่แรงดันสูงต่อเนื่องที่ตรวจพบ (Detected 2–5 kHz Gas Burner Episodes)")
     lines.append(
-        "> เกณฑ์ตรวจจับ **Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware ±20m + Own-Pump + Rain-Aware + Night Quiet 21:00–05:59 — 100% Bit-Exact Parity กับ Web Cloud Viewer)** — ใช้ 30-row Quiet Baseline (`(1k+4k+10k)/3` + 15th-percentile insect anchoring) และลำดับคัดแยก Rain/Spray → Own Pump → AC/Trk → Burner Mode A → Burner Mode B → Fountain / Wind → Insect:"
+        "> เกณฑ์ตรวจจับ **Classifier v3.6 SSoT (AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware ±20m + Own-Pump + Rain-Aware + Night Quiet 21:00–05:59 — 100% Bit-Exact Parity กับ Web Cloud Viewer)** — ใช้ 30-row Quiet Baseline (`(1k+4k+10k)/3` + 15th-percentile insect anchoring) และลำดับคัดแยก Rain/Spray → Own Pump → AC/Trk → Burner Mode A → Burner Mode B → Fountain / Wind → Insect:"
     )
     lines.append(
-        "> - **Mode A (`simmer_mid` — Resonant 2k+4k, persist ≥ `4`m, gap ≤ `3`m):** Core Fountain-Invariant (`4k >= -81.5`, `r2_25 >= 0.9`, `r4_25 >= 2.2`, `r4_5 >= 0.8`, `r4_10 >= 0.7`, `d2k <= 4.5`, `d4k <= 6.5`), On-Device Assist (`hf_alert == 1`), Night Quiet (`21:00–05:59`, `4k >= -84.5`, `dl_4k >= 2.5`), **Daytime Low-Fire** (clean `dl_10k < 2.0`, `4k >= -82.0`, `dl_4k >= 5.0` strict/weak-2k M-shape), และ **Context-Gated Fountain-Aware Low-Fire** (`2.0 <= dl_10k < 5.0`, `dl_4k >= 5.5`, `r4_63 >= -0.2`, `r4_5 >= 1.4`, ภายใน `±20` นาทีจาก Mode A/B ที่ยืนยันแล้ว)"
+        "> - **Mode A (`simmer_mid` — Resonant 2k+4k, persist ≥ `4`m, gap ≤ `3`m):** Core Fountain-Invariant (`4k >= -81.5`, `r2_25 >= 0.9`, `r4_25 >= 2.2`, `r4_5 >= 0.8`, `r4_10 >= 0.7`, `d2k <= 4.5`, `d4k <= 6.5`), On-Device Assist (`hf_alert == 1`), Night Quiet (`21:00–05:59`, `4k >= -84.5`, `dl_4k >= 2.5`), **Daytime Low-Fire** (clean `dl_10k < 2.0`, `4k >= -82.0`, `dl_4k >= 5.0` strict/weak-2k M-shape), **Context-Gated Fountain-Aware Low-Fire** (`2.0 <= dl_10k < 5.0`, `dl_4k >= 5.5`, `r4_63 >= -0.2`, `r4_5 >= 1.4`, ภายใน `±20` นาทีจาก Mode A/B ที่ยืนยันแล้ว), และ **AC-Masking-Aware Recovery** (`is_ac_masked`, `dl_4k >= 4.0`, `p4k_narrow >= 1.2`, `p4k_vs_6k3 >= 2.5`, `drop_2k_2k5 >= 1.0`, ไม่พึ่ง `dl_1k6` และแสดงทับซ้อนกับแถบ `AC/Trk` ได้)"
     )
     lines.append(
         "> - **Mode B (`high_fire` — High-Fire / Broad 3.15k–5k, persist ≥ `3`m, gap ≤ `2`m, Dawn Guard `06:00–08:00`):** `4k >= -78.8`, `r4_10 >= 4.0`, `r4_25 >= 3.2`, `r4_63 >= 0.5 || r4_10 >= 5.5` พร้อมเกณฑ์ความนิ่ง `d4k/d5k` และ `med5`"

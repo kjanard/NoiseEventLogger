@@ -681,7 +681,7 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">Burner Target (Classifier v3.5)</div>
+          <div class="label">Burner Target (Classifier v3.6)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
@@ -701,8 +701,8 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Event Classification Swimlane (Classifier v3.5 SSoT)</h2>
-          <span class="meta" id="meta-swim">Day Low-Fire + Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
+          <h2>Event Classification Swimlane (Classifier v3.6 SSoT)</h2>
+          <span class="meta" id="meta-swim">AC-Masking-Aware + Day Low-Fire + Fountain/Wind-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
         </div>
         <div class="legend-row">
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (2k+4k)</span>
@@ -1319,7 +1319,7 @@
         return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
       };
 
-      // Classifier v3.5 SSoT — 1. Quiet Baseline & Insect Anchoring
+      // Classifier v3.6 SSoT — 1. Quiet Baseline & Insect Anchoring
       // Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insect bursts)
       const nRows = rows.length;
       const win = Math.min(30, nRows);
@@ -1363,7 +1363,7 @@
       const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
       const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
 
-      // Classifier v3.5 SSoT (Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet)
+      // Classifier v3.6 SSoT (AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet)
       const MODE_B_MIN_RUN = 3;
       const V35_EPS = 1e-6;
       const V35_FNT_CTX_MS = 20 * 60 * 1000;
@@ -1430,10 +1430,18 @@
         return out;
       };
 
-      // 2. Per-Minute Features
+      // 2. Per-Minute Features (Delta L90 vs Quiet Baseline)
+      const dl63Arr = new Float64Array(nRows);
+      const dl125Arr = new Float64Array(nRows);
+      const dl250Arr = new Float64Array(nRows);
+      const dl500Arr = new Float64Array(nRows);
       const dl1kArr = new Float64Array(nRows);
       const dl2kArr = new Float64Array(nRows);
+      const dl2k5Arr = new Float64Array(nRows);
+      const dl3k15Arr = new Float64Array(nRows);
       const dl4kArr = new Float64Array(nRows);
+      const dl5kArr = new Float64Array(nRows);
+      const dl6k3Arr = new Float64Array(nRows);
       const dl8kArr = new Float64Array(nRows);
       const dl10kArr = new Float64Array(nRows);
       const dl16kArr = new Float64Array(nRows);
@@ -1476,9 +1484,17 @@
         const hrParsed = tsStrHr.length >= 13 ? parseInt(tsStrHr.slice(11, 13), 10) : new Date(r.tMs).getHours();
         hrArr[i] = Number.isFinite(hrParsed) ? hrParsed : -1;
 
+        dl63Arr[i] = l[0] - quiet[0];
+        dl125Arr[i] = l[3] - quiet[3];
+        dl250Arr[i] = l[6] - quiet[6];
+        dl500Arr[i] = l[9] - quiet[9];
         dl1kArr[i] = l[12] - quiet[12];
         dl2kArr[i] = l[15] - quiet[15];
+        dl2k5Arr[i] = l[16] - quiet[16];
+        dl3k15Arr[i] = l[17] - quiet[17];
         dl4kArr[i] = l[18] - quiet[18];
+        dl5kArr[i] = l[19] - quiet[19];
+        dl6k3Arr[i] = l[20] - quiet[20];
         dl8kArr[i] = l[21] - quiet[21];
         dl10kArr[i] = l[22] - quiet[22];
         dl16kArr[i] = nBands >= 26 ? (l[24] - quiet[24]) : 0.0;
@@ -1659,7 +1675,30 @@
         }
       }
 
-      // Pass 1: clean Mode A (v3.4 + day_lowfire) & Mode B -> +/- 20 min non-fountain anchors
+      // v3.6 AC-Masking-Aware Mode A Recovery (resilient to 63 Hz - 1.6 kHz AC masking; does not rely on dl_1k6)
+      const isAcMaskedArr = new Uint8Array(nRows);
+      const modeAAcRecovRaw = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        const acLfMean = (dl63Arr[i] + dl125Arr[i] + dl250Arr[i] + dl500Arr[i] + dl1kArr[i]) / 5.0;
+        const acMasked =
+          isAcTrkArr[i] === 1 ||
+          (acLfMean >= (4.0 - V35_EPS) && dl1kArr[i] >= (5.0 - V35_EPS) && dl6k3Arr[i] <= (3.0 + V35_EPS));
+        if (acMasked) isAcMaskedArr[i] = 1;
+        if (isPumpArr[i] || isRainArr[i] || !acMasked) continue;
+        const p4kNarrow = dl4kArr[i] - 0.5 * (dl3k15Arr[i] + dl5kArr[i]);
+        const p4kVs6k3 = dl4kArr[i] - dl6k3Arr[i];
+        const drop2k2k5 = dl2kArr[i] - dl2k5Arr[i];
+        if (
+          dl4kArr[i] >= (4.0 - V35_EPS) &&
+          p4kNarrow >= (1.2 - V35_EPS) &&
+          p4kVs6k3 >= (2.5 - V35_EPS) &&
+          drop2k2k5 >= (1.0 - V35_EPS)
+        ) {
+          modeAAcRecovRaw[i] = 1;
+        }
+      }
+
+      // Pass 1 (untouched from v3.5): clean Mode A (v3.4 + day_lowfire) & Mode B -> +/- 20 min non-fountain anchors
       const isModeAPre = persistFilter(modeACleanRaw, 4, 3);
       const modeBPreRaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) if (modeBBaseRaw[i] && !isModeAPre[i]) modeBPreRaw[i] = 1;
@@ -1673,18 +1712,18 @@
       }
       const inCtx20m = withinMsOfAnchors(cleanAnchors, V35_FNT_CTX_MS);
 
-      // Final pass: OR context-gated fountain low-fire into modeARaw -> final persistFilter(4, 3) & Mode B
+      // Final pass: OR context-gated fountain low-fire & AC-masking-aware recovery into modeARaw -> final persistFilter(4, 3) & Mode B
       const modeARaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) {
-        if (modeACleanRaw[i] || (modeAFntLowfireRaw[i] && inCtx20m[i])) modeARaw[i] = 1;
+        if (modeACleanRaw[i] || (modeAFntLowfireRaw[i] && inCtx20m[i]) || modeAAcRecovRaw[i]) modeARaw[i] = 1;
       }
       const isModeAArr = persistFilter(modeARaw, 4, 3);
       const modeBRaw = new Uint8Array(nRows);
       for (let i = 0; i < nRows; i++) if (modeBBaseRaw[i] && !isModeAArr[i]) modeBRaw[i] = 1;
       const isModeBArr = persistFilter(modeBRaw, MODE_B_MIN_RUN, 2);
 
-      // 3.5-3.7 Fountain, Nocturnal Insect, Cicada & AC/Trk + Primary Human-Readable Tags
-      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, fntRecov = 0, peakDelta4k = 0;
+      // 3.5-3.7 Fountain/Wind, Nocturnal Insect, Cicada & Non-Exclusive AC/Trk + Primary Human-Readable Tags
+      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, fntRecov = 0, acRecov = 0, maskRecov = 0, acMaskedTotal = 0, peakDelta4k = 0;
       let pumpTotal = 0, fountainTotal = 0, fountainActiveTotal = 0, rainTotal = 0, domCleanMins = 0;
 
       for (let i = 0; i < nRows; i++) {
@@ -1705,6 +1744,7 @@
         const isCicada = !isPump && !isRain && (l[17] > l[18] + 1.5) && (l3k15Arr[i] > -70.0);
         const isHeavyAc = isHeavyAcArr[i] === 1;
         const isDiesel = isDieselArr[i] === 1;
+        const isAcMasked = isAcMaskedArr[i] === 1;
 
         // Tag recurring Saturday 08:30-13:00 DOMESTIC_CLEANING_WINDOW (local timestamp from CSV)
         const tsStr = String(r.ts || "");
@@ -1719,6 +1759,9 @@
         r.v3Alert = isBurner;
         r.v3Mode = isModeA ? "simmer_mid" : (isModeB ? "high_fire" : "none");
         r.fntRecov = isBurner && fntBandActive;
+        r.acMasked = isAcMasked;
+        r.acRecov = isModeA && isAcMasked;
+        r.maskRecov = r.fntRecov || r.acRecov;
         r.domCleanWin = domClean;
         r.hnRain = isRain;
         r.hnPump = isPump;
@@ -1734,16 +1777,23 @@
         if (isRain) rainTotal++;
         if (isFountain) fountainTotal++;
         if (isFountain || r.fntRecov) fountainActiveTotal++;
+        if (isAcMasked) acMaskedTotal++;
 
         if (isBurner) {
           v3Total++;
           if (r.fntRecov) fntRecov++;
+          if (r.acRecov) acRecov++;
+          if (r.maskRecov) maskRecov++;
           if (isModeA) {
             v3ModeA++;
             r.clsKind = "mode_a";
-            r.clsTag = r.fntRecov
-              ? "TARGET: Burner Mode A (2k+4k · Mask-Recov)"
-              : "TARGET: Burner Mode A (2k+4k)";
+            r.clsTag = (r.fntRecov && r.acRecov)
+              ? "TARGET: Burner Mode A (2k+4k · Mask-Recov: Fnt/W+AC)"
+              : r.acRecov
+                ? "TARGET: Burner Mode A (2k+4k · AC-Recov)"
+                : r.fntRecov
+                  ? "TARGET: Burner Mode A (2k+4k · Mask-Recov)"
+                  : "TARGET: Burner Mode A (2k+4k)";
           } else {
             v3ModeB++;
             r.clsKind = "mode_b";
@@ -1811,6 +1861,9 @@
         modeA: v3ModeA,
         modeB: v3ModeB,
         fntRecov,
+        acRecov,
+        maskRecov,
+        acMaskedTotal,
         peakDelta4k,
         pumpTotal,
         pumpLongestMin,
@@ -1835,7 +1888,9 @@
         fountainOnlyTotal: fountainTotal,
         fountainPct,
         fntRecov,
-        warn: pumpLongestMin >= 20 || (fountainActiveTotal >= 15 && (fountainPct >= 10.0 || fntRecov > 0)),
+        acRecov,
+        acMaskedTotal,
+        warn: pumpLongestMin >= 20 || (fountainActiveTotal >= 15 && (fountainPct >= 10.0 || fntRecov > 0)) || acRecov > 0,
       };
 
       // Battery Runtime Forecast from trailing continuous segment (up to 3 hours)
@@ -1893,7 +1948,11 @@
       const partsA = [];
       if (v3Stats.total > 0) {
         partsA.push(`A:${v3Stats.modeA}m B:${v3Stats.modeB}m`);
-        partsA.push(`Mask-Recov: ${v3Stats.fntRecov}m`);
+        if (v3Stats.acRecov > 0) {
+          partsA.push(`Mask-Recov: ${v3Stats.maskRecov}m (Fnt/W: ${v3Stats.fntRecov}m, AC: ${v3Stats.acRecov}m)`);
+        } else {
+          partsA.push(`Mask-Recov: ${v3Stats.fntRecov}m`);
+        }
         partsA.push(`Δ4k +${v3Stats.peakDelta4k.toFixed(1)}dB`);
       } else {
         partsA.push("0 confirmed burner");
@@ -1954,6 +2013,15 @@
         );
         bannerPlain.push(
           `Fountain / Wind Masking: เสียงน้ำพุ/ลมพัดใบไม้ ${qa.fountainTotal} min (${qa.fountainPct.toFixed(1)}%) — ใช้โหมด Masking-Aware กู้คืนสัญญาณเตาฟู่ได้ ${qa.fntRecov} min`
+        );
+      }
+      if (qa.acRecov > 0) {
+        bannerHtml.push(
+          `<strong>AC Masking:</strong> ` +
+          `แอร์ทำงานทับซ้อน <strong>${qa.acMaskedTotal} min</strong> — ใช้โหมด AC-Masking-Aware กู้คืนสัญญาณเตาฟู่ได้ <strong>${qa.acRecov} min</strong>`
+        );
+        bannerPlain.push(
+          `AC Masking: แอร์ทำงานทับซ้อน ${qa.acMaskedTotal} min — ใช้โหมด AC-Masking-Aware กู้คืนสัญญาณเตาฟู่ได้ ${qa.acRecov} min`
         );
       }
       if (v3Stats.domCleanMins > 0) {
@@ -2036,7 +2104,7 @@
         { short: "Fnt/Wind",   color: "#3b82f6", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnFountain },
         { short: "Rain/Spray", color: "#6366f1", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnRain },
         { short: "Cicada",     color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
-        { short: "AC/Trk",     color: "#94a3b8", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && (r.hnAc || r.hnDiesel) },
+        { short: "AC/Trk",     color: "#94a3b8", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnAc || r.hnDiesel },
         { short: "Insect",     color: "#ec4899", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnInsect },
       ];
       const laneH = plotH / lanes.length;
@@ -2209,7 +2277,7 @@
             ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
             ctx.globalAlpha = 1.0;
           }
-          // Bottom sub-strip (y=11..21): Confirmed Burner v3.5 (Dark Red = Mode A, Orange = Mode B)
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.6 (Dark Red = Mode A, Orange = Mode B)
           if (r.v3Alert) {
             ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
             ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
@@ -2663,7 +2731,7 @@
 
       const kpiDefs = [
         { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.5)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.6)", v: $("v-alert").textContent, s: $("s-alert").textContent },
         { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
         { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
       ];
@@ -2784,7 +2852,7 @@
 
       const panels = [
         {
-          title: "Event Classification Swimlane (Classifier v3.5 SSoT)",
+          title: "Event Classification Swimlane (Classifier v3.6 SSoT)",
           legend: [
             { kind: "swatch", color: "#dc2626", label: "Mode A (2k+4k)" },
             { kind: "swatch", color: "#f97316", label: "Mode B (High-Fire / Broad)" },
