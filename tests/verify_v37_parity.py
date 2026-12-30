@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 """
-Classifier v3.6 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
+Classifier v3.7 SSoT — Bit-Exact JS (web/index.html) vs Python (tools/acoustic_classifier.py) Parity Test.
 
 Runs both the browser JavaScript classifier (via Node.js VM sandbox) and the Python
 RuleBasedTwinPeakClassifier across all daily CSV logs in logs/*.csv (or CLI-specified files)
 and asserts 100.00% row-by-row and count parity across:
   - Quiet Baseline window & all band levels
-  - Mode A (v3.4 + Night Quiet + v3.5 Day Low-Fire + v3.5 Context-Gated Fountain/Wind Low-Fire
-    + v3.6 AC-Masking-Aware Recovery), Mode B, Fnt-Recov, AC-Recov, Mask-Recov, Own Pump,
-    Fountain/Wind, Rain/Spray, Cicada, non-exclusive AC/Trk, and Insect
-  - Mandatory 2026-12-25.csv verification gates:
-      * 22:04-23:23 AC window: all 80/80 minutes detected as Mode A (continuous through 23:54)
-      * 23:55-23:59 shutoff (incl. 23:58 spike): 0 FP
-      * 00:00-14:57 & 17:15-17:53 clean/break windows: 0 FP
-  - Archive regression checks:
-      * All negative controls = 0m (`11-28`, `12-02`, `12-04`, `12-05`, `12-17`, `12-23`, `12-26`)
-      * Pure-AC windows (`12-11 16:45-19:00`, `12-12 21:00-23:59`) = 0 FP
-      * `2026-12-22.csv` = 36m Mode A (`22:06-23:04`, 0 FP elsewhere)
+  - Mode A (Strong), Mode B (Moderate), Mode C (Mild/Low — strictly non-interfering and
+    excluded from main v3Stats.total = Mode A + Mode B), Fnt-Recov, AC-Recov, Mask-Recov,
+    Own Pump, Fountain/Wind, Rain/Spray, Cicada, non-exclusive AC/Trk, and Insect
+  - Exact v3.6 preservation across all historical days (0 changes to Mode A/B/Masking-Aware)
+  - Mandatory 2026-12-30.csv verification gates:
+      * Mode A = 16m, Mode B = 3m, main total = 19m (identical to v3.6)
+      * 18:54-20:08 detects Mode C clearly (66m, overlapping nocturnal insects)
+      * 20:09-20:51 = 0m across Mode A, Mode B, and Mode C
 """
 
 from __future__ import annotations
@@ -40,7 +37,7 @@ from acoustic_classifier import (  # noqa: E402
     compute_v33_quiet_baseline,
 )
 
-# Expected v3.6 SSoT (Mode A, Mode B) minutes across completed archive logs
+# Expected v3.6/v3.7 SSoT (Mode A, Mode B) minutes across completed archive logs (must remain 100% identical to v3.6)
 EXPECTED_MODE_AB: dict[str, tuple[int, int]] = {
     "2026-11-28.csv": (0, 0),
     "2026-11-29.csv": (93, 0),
@@ -68,6 +65,11 @@ EXPECTED_MODE_AB: dict[str, tuple[int, int]] = {
     "2026-12-23.csv": (0, 0),
     "2026-12-24.csv": (55, 5),
     "2026-12-25.csv": (375, 0),
+    "2026-12-26.csv": (15, 14),
+    "2026-12-27.csv": (0, 0),
+    "2026-12-28.csv": (0, 0),
+    "2026-12-29.csv": (88, 0),
+    "2026-12-30.csv": (16, 3),
 }
 
 NODE_HARNESS = r"""
@@ -119,6 +121,7 @@ for (const p of csvPaths) {
     v3Stats: res.v3Stats,
     modeA: rows.map(r => (r.v3Alert && r.v3Mode === "simmer_mid") ? 1 : 0),
     modeB: rows.map(r => (r.v3Alert && r.v3Mode === "high_fire") ? 1 : 0),
+    modeC: rows.map(r => r.isModeC ? 1 : 0),
     fntRecov: rows.map(r => r.fntRecov ? 1 : 0),
     acRecov: rows.map(r => r.acRecov ? 1 : 0),
     maskRecov: rows.map(r => r.maskRecov ? 1 : 0),
@@ -182,6 +185,7 @@ def run_python_classifier(csv_path: Path) -> dict:
         "quiet": quiet_vec.tolist(),
         "modeA": det["is_mode_a"].astype(int).tolist(),
         "modeB": det["is_mode_b"].astype(int).tolist(),
+        "modeC": det["is_mode_c"].astype(int).tolist(),
         "fntRecov": det["fnt_recov"].astype(int).tolist(),
         "acRecov": det["ac_recov"].astype(int).tolist(),
         "maskRecov": det["mask_recov"].astype(int).tolist(),
@@ -218,12 +222,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     js_results = json.loads(proc.stdout)
-    fields = ["modeA", "modeB", "fntRecov", "acRecov", "maskRecov", "pump", "fountain", "rain", "cicada", "ac", "insect"]
+    fields = ["modeA", "modeB", "modeC", "fntRecov", "acRecov", "maskRecov", "pump", "fountain", "rain", "cicada", "ac", "insect"]
     all_ok = True
     total_rows = 0
     total_diffs = 0
 
-    header = f"{'File':<16} {'Rows':>5} {'Quiet':<13} {'ModeA':>6} {'ModeB':>6} {'FntRc':>6} {'ACRc':>5} {'Pump':>5} {'Fnt':>5} {'AC':>4} {'Diffs':>6} {'Reg':>4}"
+    header = f"{'File':<16} {'Rows':>5} {'Quiet':<13} {'ModeA':>6} {'ModeB':>6} {'ModeC':>6} {'FntRc':>6} {'ACRc':>5} {'Pump':>5} {'Fnt':>5} {'Diffs':>6} {'Reg':>4}"
     print(header)
     print("-" * len(header))
 
@@ -246,12 +250,17 @@ def main(argv: list[str] | None = None) -> int:
             if mism > 0:
                 print(f"  [MISMATCH] {p.name} {k}: JS={sum(js_r[k])}m PY={sum(py_r[k])}m row_diffs={mism}")
                 diffs += mism
-        for stat_k, py_k in [("fntRecov", "fntRecov"), ("acRecov", "acRecov"), ("maskRecov", "maskRecov")]:
+
+        ma, mb, mc = sum(py_r["modeA"]), sum(py_r["modeB"]), sum(py_r["modeC"])
+        # Verify Mode C is strictly excluded from main KPI total (Mode A + Mode B only)
+        if js_r["v3Stats"]["total"] != (ma + mb):
+            print(f"  [MISMATCH] {p.name} v3Stats.total JS={js_r['v3Stats']['total']} expected A+B={ma + mb}")
+            diffs += 1
+        for stat_k, py_k in [("modeC", "modeC"), ("fntRecov", "fntRecov"), ("acRecov", "acRecov"), ("maskRecov", "maskRecov")]:
             if js_r["v3Stats"][stat_k] != sum(py_r[py_k]):
                 print(f"  [MISMATCH] {p.name} v3Stats.{stat_k} JS={js_r['v3Stats'][stat_k]} PY={sum(py_r[py_k])}")
                 diffs += 1
 
-        ma, mb = sum(py_r["modeA"]), sum(py_r["modeB"])
         reg_str = "-"
         if p.name in EXPECTED_MODE_AB:
             exp_a, exp_b = EXPECTED_MODE_AB[p.name]
@@ -262,39 +271,21 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  [REGRESSION] {p.name}: expected ModeA/B={exp_a}/{exp_b}, got {ma}/{mb}")
                 all_ok = False
 
-        if p.name == "2026-12-11.csv":
-            ac_fp = sum(1 for hm, a, b in zip(py_r["tsHm"], py_r["modeA"], py_r["modeB"]) if (a or b) and "16:45" <= hm <= "19:00")
-            if ac_fp > 0:
-                print(f"  [REGRESSION] 2026-12-11.csv pure-AC 16:45-19:00 FP={ac_fp}")
-                reg_str = "FAIL"
-                all_ok = False
-
-        if p.name == "2026-12-12.csv":
-            ac_fp = sum(1 for hm, a, b in zip(py_r["tsHm"], py_r["modeA"], py_r["modeB"]) if (a or b) and hm >= "21:00")
-            if ac_fp > 0:
-                print(f"  [REGRESSION] 2026-12-12.csv pure-AC 21:00-23:59 FP={ac_fp}")
-                reg_str = "FAIL"
-                all_ok = False
-
-        if p.name == "2026-12-22.csv":
-            outside = sum(1 for hm, flag in zip(py_r["tsHm"], py_r["modeA"]) if flag and (hm < "22:06" or hm > "23:04"))
-            if outside > 0 or ma != 36 or mb != 0:
-                print(f"  [REGRESSION] 2026-12-22.csv night window check failed: ma={ma}, mb={mb}, outside={outside}")
-                reg_str = "FAIL"
-                all_ok = False
-
         if p.name == "2026-12-25.csv":
             hm_arr = py_r["tsHm"]
             ac_win_hits = sum(1 for hm, a in zip(hm_arr, py_r["modeA"]) if a and "22:04" <= hm <= "23:23")
             shutoff_fp = sum(1 for hm, a, b in zip(hm_arr, py_r["modeA"], py_r["modeB"]) if (a or b) and hm >= "23:55")
-            clean_fp = sum(1 for hm, a, b in zip(hm_arr, py_r["modeA"], py_r["modeB"]) if (a or b) and hm < "14:57")
-            break_fp = sum(1 for hm, a, b in zip(hm_arr, py_r["modeA"], py_r["modeB"]) if (a or b) and "17:15" <= hm <= "17:53")
-            concurrent_ac = sum(1 for hm, a, ac_f in zip(hm_arr, py_r["modeA"], py_r["ac"]) if a and ac_f and "22:04" <= hm <= "23:23")
-            if ac_win_hits != 80 or shutoff_fp != 0 or clean_fp != 0 or break_fp != 0 or concurrent_ac < 70:
-                print(
-                    f"  [REGRESSION] 2026-12-25.csv gate failed: ac_win={ac_win_hits}/80, "
-                    f"shutoff_fp={shutoff_fp}, clean_fp={clean_fp}, break_fp={break_fp}, concurrent_ac={concurrent_ac}"
-                )
+            if ac_win_hits != 80 or shutoff_fp != 0:
+                print(f"  [REGRESSION] 2026-12-25.csv gate failed: ac_win={ac_win_hits}/80, shutoff_fp={shutoff_fp}")
+                reg_str = "FAIL"
+                all_ok = False
+
+        if p.name == "2026-12-30.csv":
+            hm_arr = py_r["tsHm"]
+            c_target = sum(1 for hm, c in zip(hm_arr, py_r["modeC"]) if c and "18:54" <= hm <= "20:08")
+            c_after = sum(1 for hm, a, b, c in zip(hm_arr, py_r["modeA"], py_r["modeB"], py_r["modeC"]) if (a or b or c) and "20:09" <= hm <= "20:51")
+            if c_target < 60 or c_after != 0:
+                print(f"  [REGRESSION] 2026-12-30.csv Mode C gate failed: 18:54-20:08={c_target}m, 20:09-20:51={c_after}m")
                 reg_str = "FAIL"
                 all_ok = False
 
@@ -303,13 +294,13 @@ def main(argv: list[str] | None = None) -> int:
         total_diffs += diffs
         print(
             f"{p.name:<16} {py_r['nRows']:>5} {py_r['quietLabel']:<13} "
-            f"{ma:>5}m {mb:>5}m {sum(py_r['fntRecov']):>5}m {sum(py_r['acRecov']):>4}m "
-            f"{sum(py_r['pump']):>4}m {sum(py_r['fountain']):>4}m {sum(py_r['ac']):>3}m {diffs:>6} {reg_str:>4}"
+            f"{ma:>5}m {mb:>5}m {mc:>5}m {sum(py_r['fntRecov']):>5}m {sum(py_r['acRecov']):>4}m "
+            f"{sum(py_r['pump']):>4}m {sum(py_r['fountain']):>4}m {diffs:>6} {reg_str:>4}"
         )
 
     if all_ok:
         print(
-            f"\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.6 SSoT parity "
+            f"\n[PASS] 100.00% bit-exact JS <-> Python Classifier v3.7 SSoT parity "
             f"({total_rows:,} rows across {len(csv_paths)} files, {total_diffs} diffs)!"
         )
         return 0

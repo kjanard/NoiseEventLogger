@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.6)
+NoiseEventLogger — Modular Acoustic Classification Core (SSoT v3.7)
 
 Decouples acoustic signal classification, indoor/outdoor regime detection,
 quiet-baseline selection (with 15th-percentile insect anchoring), episode
@@ -8,9 +8,9 @@ clustering, confounder rejection, and Placement QA (Own Pump + Fountain/Wind +
 AC Masking) from plotting/reporting so a future ML model (e.g., scikit-learn /
 ONNX / TFLite) can plug in cleanly via `AcousticClassifier`.
 
-Classifier v3.6 SSoT (AC-Masking-Aware + Day Low-Fire + Context-Gated
-Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A) maintains 100%
-bit-exact parity with the Web Cloud Viewer (`web/index.html`).
+Classifier v3.7 SSoT (Mode C Mild/Low + AC-Masking-Aware + Day Low-Fire +
+Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A)
+maintains 100% bit-exact parity with the Web Cloud Viewer (`web/index.html`).
 """
 
 from __future__ import annotations
@@ -131,8 +131,8 @@ PERSIST_BROAD_MIN_HITS = 6          # Confirm Mode B2 (Broadband Daytime) when h
 PERSIST_ROAR_MIN_HITS = 7           # Confirm Mode B3 (Sustained Roar) when hits >= 7 minutes
 PERSIST_MAX_GAP_MINS = 2            # Allow up to 2-min gap from passing vehicles (never bridges hard_reject)
 
-# Classifier v3.6 SSoT Constants (AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A; 100% parity with web/index.html)
-V35_EPS = 1e-6                      # Float-safe epsilon for v3.5/v3.6 threshold comparisons
+# Classifier v3.7 SSoT Constants (Mode C Mild/Low + AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet Mode A; 100% parity with web/index.html)
+V35_EPS = 1e-6                      # Float-safe epsilon for v3.5/v3.6/v3.7 threshold comparisons
 V33_QUIET_WIN_ROWS = 30             # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3
 V33_INSECT_QUANTILE = 0.15          # Quantile anchor for 8k, 16k, 20k insect-prone bands
 
@@ -224,6 +224,14 @@ V36_AC_MIN_DL4K_DB = 4.0            # dl_4k >= 4.0 dB
 V36_AC_MIN_P4K_NARROW_DB = 1.2      # dl_4k - 0.5 * (dl_3k15 + dl_5k) >= 1.2 dB
 V36_AC_MIN_P4K_6K3_DB = 2.5         # dl_4k - dl_6k3 >= 2.5 dB
 V36_AC_MIN_DROP_2K_2K5_DB = 1.0     # dl_2k - dl_2k5 >= 1.0 dB (does not rely on dl_1k6)
+
+# 3f. Burner Mode C — Mild / Low Continuous Simmer (v3.7 SSoT; separate from Mode A+B nuisance total)
+V37_MODE_C_MIN_DL4K_DB = 2.5        # delta_l90_4k >= 2.5 dB
+V37_MODE_C_MIN_DL4K_10K_DB = 1.8    # (delta_l90_4k - delta_l90_10k) >= 1.8 dB
+V37_MODE_C_MIN_PROM_4K_DB = 0.6     # prom_4k (hf_prom_db) >= 0.6 dB
+V37_MODE_C_MAX_DL10K_DB = 2.5       # delta_l90_10k <= 2.5 dB (never filter on 8 kHz to stay cricket-immune)
+V37_MODE_C_MAX_D4K_DB = 4.0         # (leq_4k - l90_4k) <= 4.0 dB (rejects impacts / birds)
+V37_MODE_C_MIN_RUN = 3              # >= 3 consecutive minutes (may chain seamlessly with Mode A / Mode B)
 
 # 4. Burner Mode B (High-Fire / Broad 3.15k-5k, Fountain-Aware + Dawn Guard, persistFilter(3, 2))
 MODE_B_MIN_RUN = 3
@@ -734,7 +742,7 @@ def _within_minutes_of_anchors(
 
 
 class RuleBasedTwinPeakClassifier(AcousticClassifier):
-    """Classifier v3.6 SSoT (AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet).
+    """Classifier v3.7 SSoT (Mode C Mild/Low + AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet).
 
     Maintains 100% bit-exact parity with the Web Cloud Viewer (`web/index.html`):
       - Quiet Baseline: lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k)/3
@@ -742,11 +750,12 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
       - Priority order: Rain/Spray -> Own Water Pump -> Precomputed AC/Trk -> Burner Mode A
         (v3.4 + Night Quiet 21:00-05:59 + v3.5 Clean Daytime Low-Fire + v3.5 Context-Gated
         Fountain-Aware Low-Fire +/-20m + v3.6 AC-Masking-Aware Recovery) -> Burner Mode B
-        (with Dawn Guard 06:00-08:00) -> Fountain/Wind -> Non-exclusive Nocturnal Insect
-        & AC/Trk, plus Cicada lane excluding Pump/Rain.
+        (with Dawn Guard 06:00-08:00) -> Fountain/Wind -> Cicada -> v3.7 Mode C (Mild/Low,
+        strictly non-interfering with Mode A/B/v3.6 outputs, allows overlap with 8k/16-20k Insect)
+        -> Non-exclusive Nocturnal Insect & AC/Trk.
     """
 
-    name: str = "dual_mode_burner_v36"
+    name: str = "dual_mode_burner_v37"
 
     def predict_minutes(
         self,
@@ -1037,6 +1046,20 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
         ac_recov = is_mode_a & is_ac_masked
         mask_recov = fnt_recov | ac_recov
 
+        # 3.8 Burner Mode C — Mild / Low Continuous Simmer (v3.7 SSoT)
+        # Strictly evaluated on residual minutes NOT in Mode A/B/Pump/Rain/Fountain/AC/Cicada
+        # (permits overlap with 8 kHz / 16-20 kHz Insect; never alters v3.6 outputs or hf_alert total).
+        mode_c_excl = alerts | is_pump | is_rain | is_fountain | is_ac_trk | cicada_3k15
+        mode_c_raw = (
+            (~mode_c_excl)
+            & (dl_4k >= V37_MODE_C_MIN_DL4K_DB - V35_EPS)
+            & ((dl_4k - dl_10k) >= V37_MODE_C_MIN_DL4K_10K_DB - V35_EPS)
+            & (prom_4k >= V37_MODE_C_MIN_PROM_4K_DB - V35_EPS)
+            & (dl_10k <= V37_MODE_C_MAX_DL10K_DB + V35_EPS)
+            & (d4k <= V37_MODE_C_MAX_D4K_DB + V35_EPS)
+        )
+        is_mode_c = mode_c_raw & persist_filter(alerts | mode_c_raw, V37_MODE_C_MIN_RUN, 0)
+
         detect_modes: List[str] = [
             "simmer_mid" if is_mode_a[i] else ("high_fire" if is_mode_b[i] else "none")
             for i in range(n_rows)
@@ -1081,6 +1104,7 @@ class RuleBasedTwinPeakClassifier(AcousticClassifier):
                 "detect_mode": detect_modes,
                 "is_mode_a": is_mode_a,
                 "is_mode_b": is_mode_b,
+                "is_mode_c": is_mode_c,
                 "fnt_recov": fnt_recov,
                 "ac_recov": ac_recov,
                 "mask_recov": mask_recov,
@@ -1124,7 +1148,7 @@ def detect_hf_minutes(
     quiet_vec: Optional[np.ndarray] = None,
     device_hf_alert: Optional[np.ndarray] = None,
 ) -> pd.DataFrame:
-    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier v3.6 SSoT)."""
+    """Run the configured AcousticClassifier (defaults to RuleBasedTwinPeakClassifier v3.7 SSoT)."""
     clf = classifier if classifier is not None else RuleBasedTwinPeakClassifier()
     return clf.predict_minutes(
         l90_mat=l90_mat,
@@ -1377,7 +1401,7 @@ def select_quiet_baseline(
         sub_ts = ts.reset_index(drop=True)
         suffix_lbl = "auto"
 
-    # Classifier v3.6 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring:
+    # Classifier v3.7 SSoT Quiet Baseline & 15th-Percentile Insect Anchoring:
     # Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insects),
     # with insect bands (8k, 16k, 20k) anchored to min(quietWindowMedian, quantile15(allRows)).
     quiet_vec, start_idx, end_idx = compute_v33_quiet_baseline(sub_l90)

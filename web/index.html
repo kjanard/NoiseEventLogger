@@ -681,7 +681,7 @@
           <div class="sub" id="s-window">--</div>
         </article>
         <article class="kpi" id="kpi-alert">
-          <div class="label">Burner Target (Classifier v3.6)</div>
+          <div class="label">Burner Target (Classifier v3.7)</div>
           <div class="value" id="v-alert">--</div>
           <div class="sub" id="s-alert">--</div>
         </article>
@@ -701,21 +701,22 @@
 
       <section class="panel">
         <div class="panel-head">
-          <h2>Event Classification Swimlane (Classifier v3.6 SSoT)</h2>
-          <span class="meta" id="meta-swim">AC-Masking-Aware + Day Low-Fire + Fountain/Wind-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
+          <h2>Event Classification Swimlane (Classifier v3.7 SSoT)</h2>
+          <span class="meta" id="meta-swim">Mode C Mild/Low + AC-Masking-Aware + Day Low-Fire + Fountain/Wind-Aware + Own-Pump + Rain-Aware + Night Quiet · คลิกแถบเพื่อดูสเปกตรัม</span>
         </div>
         <div class="legend-row">
           <span class="leg-item"><span class="leg-swatch" style="background:#dc2626"></span>TARGET: เตาฟู่ Mode A (Strong / 2k–4k)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#f97316"></span>TARGET: เตาฟู่ Mode B (Moderate / HF)</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#eab308"></span>TARGET: เตาฟู่ Mode C (Mild / Low)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#22d3ee"></span>Filtered: ปั๊มน้ำบ้านตนเอง</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#3b82f6"></span>Filtered: น้ำพุ / ลมพัดใบไม้ (Fountain / Wind)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#6366f1"></span>Filtered: ฝนตกหนัก / ฉีดน้ำ</span>
-          <span class="leg-item"><span class="leg-swatch" style="background:#eab308"></span>Filtered: จั๊กจั่น / นก (3.15k)</span>
+          <span class="leg-item"><span class="leg-swatch" style="background:#84cc16"></span>Filtered: จั๊กจั่น / นก (3.15k)</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#94a3b8"></span>Filtered: คอยล์ร้อนแอร์ / รถดีเซล</span>
           <span class="leg-item"><span class="leg-swatch" style="background:#ec4899"></span>Filtered: แมลงกลางคืน (8k / 16–20k)</span>
         </div>
         <div class="canvas-wrap">
-          <canvas id="cv-swim" class="chart" width="1280" height="248"></canvas>
+          <canvas id="cv-swim" class="chart" width="1280" height="272"></canvas>
           <div id="tip-swim" class="tooltip"></div>
         </div>
       </section>
@@ -729,6 +730,7 @@
           <span class="leg-item leg-pill">Quiet baseline: <span id="delta-quiet-val">--</span></span>
           <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#dc2626"></span>Mode A (Strong / 2k–4k)</span>
           <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#f97316"></span>Mode B (Moderate / HF)</span>
+          <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#eab308"></span>Mode C (Mild / Low)</span>
           <span class="leg-item"><span class="leg-swatch" aria-hidden="true" style="background:#38bdf8"></span>*MARK*</span>
           <span class="leg-item"><span class="leg-muted-strip" aria-hidden="true"></span>Filtered</span>
           <span class="leg-item"><span class="leg-dash-wrap" aria-hidden="true"><span class="leg-dash"></span></span>2–5 kHz target</span>
@@ -1319,7 +1321,7 @@
         return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (pos - lo);
       };
 
-      // Classifier v3.6 SSoT — 1. Quiet Baseline & Insect Anchoring
+      // Classifier v3.7 SSoT — 1. Quiet Baseline & Insect Anchoring
       // Lowest rolling 30-row median of (l90_1k + l90_4k + l90_10k) / 3 (immune to 16-20 kHz insect bursts)
       const nRows = rows.length;
       const win = Math.min(30, nRows);
@@ -1363,7 +1365,7 @@
       const floorShift0 = (rows[0].gain - refGain) + rows[0].cal;
       const floorVec = hasValidFloor ? baseFloor.map((v) => v + floorShift0) : null;
 
-      // Classifier v3.6 SSoT (AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet)
+      // Classifier v3.7 SSoT (Mode C Mild/Low + AC-Masking-Aware + Day Low-Fire + Context-Gated Fountain-Aware + Own-Pump + Rain-Aware + Night Quiet)
       const MODE_B_MIN_RUN = 3;
       const V35_EPS = 1e-6;
       const V35_FNT_CTX_MS = 20 * 60 * 1000;
@@ -1722,8 +1724,51 @@
       for (let i = 0; i < nRows; i++) if (modeBBaseRaw[i] && !isModeAArr[i]) modeBRaw[i] = 1;
       const isModeBArr = persistFilter(modeBRaw, MODE_B_MIN_RUN, 2);
 
-      // 3.5-3.7 Fountain/Wind, Nocturnal Insect, Cicada & Non-Exclusive AC/Trk + Primary Human-Readable Tags
-      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, fntRecov = 0, acRecov = 0, maskRecov = 0, acMaskedTotal = 0, peakDelta4k = 0;
+      // 3.5-3.8 Fountain/Wind, Nocturnal Insect, Cicada, Non-Exclusive AC/Trk & v3.7 Mode C (Mild / Low)
+      const isFountainArr = new Uint8Array(nRows);
+      const isCicadaArr = new Uint8Array(nRows);
+      const modeCRaw = new Uint8Array(nRows);
+      const modeCChain = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        const l = rows[i].l90;
+        const isRain = isRainArr[i] === 1;
+        const isPump = isPumpArr[i] === 1;
+        const isModeA = isModeAArr[i] === 1;
+        const isModeB = isModeBArr[i] === 1;
+        const isBurner = isModeA || isModeB;
+        const fntBandActive = dl10kArr[i] >= (2.0 - V35_EPS);
+        const isFountain = fntBandActive && !isPump && !isRain && !isModeA && !isModeB;
+        const isCicada = !isPump && !isRain && (l[17] > l[18] + 1.5) && (l3k15Arr[i] > -70.0);
+        if (isFountain) isFountainArr[i] = 1;
+        if (isCicada) isCicadaArr[i] = 1;
+        if (isBurner) modeCChain[i] = 1;
+
+        // Mode C (Mild / Low): evaluated strictly on residual minutes (allows overlap with 8k/16-20k Insect)
+        if (
+          !isBurner &&
+          !isPump &&
+          !isRain &&
+          !isFountain &&
+          !isAcTrkArr[i] &&
+          !isCicada &&
+          dl4kArr[i] >= (2.5 - V35_EPS) &&
+          (dl4kArr[i] - dl10kArr[i]) >= (1.8 - V35_EPS) &&
+          rows[i].prom4k >= (0.6 - V35_EPS) &&
+          dl10kArr[i] <= (2.5 + V35_EPS) &&
+          d4kArr[i] <= (4.0 + V35_EPS)
+        ) {
+          modeCRaw[i] = 1;
+          modeCChain[i] = 1;
+        }
+      }
+      // Continuity >= 3 consecutive minutes (may chain seamlessly with adjacent Mode A or Mode B)
+      const modeCChainPersist = persistFilter(modeCChain, 3, 0);
+      const isModeCArr = new Uint8Array(nRows);
+      for (let i = 0; i < nRows; i++) {
+        if (modeCRaw[i] && modeCChainPersist[i]) isModeCArr[i] = 1;
+      }
+
+      let v3Total = 0, v3ModeA = 0, v3ModeB = 0, v3ModeC = 0, fntRecov = 0, acRecov = 0, maskRecov = 0, acMaskedTotal = 0, peakDelta4k = 0;
       let pumpTotal = 0, fountainTotal = 0, fountainActiveTotal = 0, rainTotal = 0, domCleanMins = 0;
 
       for (let i = 0; i < nRows; i++) {
@@ -1733,15 +1778,16 @@
         const isPump = isPumpArr[i] === 1;
         const isModeA = isModeAArr[i] === 1;
         const isModeB = isModeBArr[i] === 1;
+        const isModeC = isModeCArr[i] === 1;
         const isBurner = isModeA || isModeB;
         const fntBandActive = dl10kArr[i] >= (2.0 - V35_EPS);
-        const isFountain = fntBandActive && !isPump && !isRain && !isModeA && !isModeB;
+        const isFountain = isFountainArr[i] === 1;
         const isInsect = !isRain && (
           dl16kArr[i] >= 10.0 ||
           dl20kArr[i] >= 10.0 ||
           (dl8kArr[i] >= 4.0 && (l[21] - l[18]) >= 3.0)
         );
-        const isCicada = !isPump && !isRain && (l[17] > l[18] + 1.5) && (l3k15Arr[i] > -70.0);
+        const isCicada = isCicadaArr[i] === 1;
         const isHeavyAc = isHeavyAcArr[i] === 1;
         const isDiesel = isDieselArr[i] === 1;
         const isAcMasked = isAcMaskedArr[i] === 1;
@@ -1758,6 +1804,7 @@
 
         r.v3Alert = isBurner;
         r.v3Mode = isModeA ? "simmer_mid" : (isModeB ? "high_fire" : "none");
+        r.isModeC = isModeC;
         r.fntRecov = isBurner && fntBandActive;
         r.acMasked = isAcMasked;
         r.acRecov = isModeA && isAcMasked;
@@ -1778,6 +1825,7 @@
         if (isFountain) fountainTotal++;
         if (isFountain || r.fntRecov) fountainActiveTotal++;
         if (isAcMasked) acMaskedTotal++;
+        if (isModeC) v3ModeC++;
 
         if (isBurner) {
           v3Total++;
@@ -1802,6 +1850,11 @@
               : "TARGET: Burner Mode B (Moderate / HF)";
           }
           if (dl4kArr[i] > peakDelta4k) peakDelta4k = dl4kArr[i];
+        } else if (isModeC) {
+          r.clsKind = "mode_c";
+          r.clsTag = isInsect
+            ? "TARGET: Burner Mode C (Mild / Low · Insect overlap)"
+            : "TARGET: Burner Mode C (Mild / Low)";
         } else if (isRain) {
           r.clsKind = "rain"; r.clsTag = "Filtered: ฝนตกหนัก / ฉีดน้ำ (Rain/Spray)";
         } else if (isPump) {
@@ -1860,6 +1913,7 @@
         total: v3Total,
         modeA: v3ModeA,
         modeB: v3ModeB,
+        modeC: v3ModeC,
         fntRecov,
         acRecov,
         maskRecov,
@@ -1956,6 +2010,9 @@
         partsA.push(`Δ4k +${v3Stats.peakDelta4k.toFixed(1)}dB`);
       } else {
         partsA.push("0 confirmed burner");
+      }
+      if (v3Stats.total > 0 || v3Stats.modeC > 0) {
+        partsA.push(`C (Mild): ${v3Stats.modeC}m`);
       }
       if (devAlerts !== v3Stats.total) partsA.push(`Dev:${devAlerts}m`);
       if (marks > 0) partsA.push(`*MARK*:${marks}m`);
@@ -2100,10 +2157,11 @@
       const lanes = [
         { short: "A (Strong)", color: "#dc2626", bg: dark ? "rgba(220,38,38,0.12)" : "#fef2f2", test: (r) => r.v3Alert && r.v3Mode === "simmer_mid" },
         { short: "B (Mod)",    color: "#f97316", bg: dark ? "rgba(249,115,22,0.12)" : "#fff7ed", test: (r) => r.v3Alert && r.v3Mode === "high_fire" },
+        { short: "C (Mild)",   color: "#eab308", bg: dark ? "rgba(234,179,8,0.11)" : "#fefce8", test: (r) => r.isModeC },
         { short: "Pump",       color: "#22d3ee", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnPump },
         { short: "Fnt/Wind",   color: "#3b82f6", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnFountain },
         { short: "Rain/Spray", color: "#6366f1", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnRain },
-        { short: "Cicada",     color: "#eab308", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
+        { short: "Cicada",     color: "#84cc16", bg: dark ? "#161b22" : "#ffffff", test: (r) => !r.v3Alert && r.hnCicada },
         { short: "AC/Trk",     color: "#94a3b8", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnAc || r.hnDiesel },
         { short: "Insect",     color: "#ec4899", bg: dark ? "#161b22" : "#ffffff", test: (r) => r.hnInsect },
       ];
@@ -2115,10 +2173,10 @@
         ctx.fillStyle = lanes[li].bg;
         ctx.fillRect(padL, y0, plotW, laneH);
         if (li > 0) {
-          ctx.strokeStyle = li === 2
+          ctx.strokeStyle = li === 3
             ? (dark ? "#475569" : "#94a3b8")
             : (dark ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.28)");
-          ctx.lineWidth = li === 2 ? 1.2 : 0.8;
+          ctx.lineWidth = li === 3 ? 1.2 : 0.8;
           ctx.beginPath();
           ctx.moveTo(padL, y0);
           ctx.lineTo(padL + plotW, y0);
@@ -2174,10 +2232,10 @@
       for (let li = 0; li < lanes.length; li++) {
         const ym = padT + (li + 0.5) * laneH;
         ctx.textAlign = "right";
-        ctx.fillStyle = li < 2 ? lanes[li].color : (dark ? "#c9d1d9" : "#334155");
+        ctx.fillStyle = li < 3 ? lanes[li].color : (dark ? "#c9d1d9" : "#334155");
         ctx.fillText(lanes[li].short, padL - 6, ym);
         ctx.textAlign = "left";
-        ctx.fillStyle = laneCounts[li] > 0 ? (li < 2 ? lanes[li].color : (dark ? "#c9d1d9" : "#475569")) : (dark ? "#484f58" : "#94a3b8");
+        ctx.fillStyle = laneCounts[li] > 0 ? (li < 3 ? lanes[li].color : (dark ? "#c9d1d9" : "#475569")) : (dark ? "#484f58" : "#94a3b8");
         ctx.fillText(`${laneCounts[li]}m`, padL + plotW + 6, ym);
       }
 
@@ -2267,19 +2325,27 @@
           if (r.marker) {
             ctx.fillStyle = "#38bdf8";
             ctx.fillRect(x, 3, Math.max(w, 3.0), 6);
-          } else if (!r.v3Alert && r.clsKind !== "ambient") {
+          } else if (!r.v3Alert && !r.isModeC && r.clsKind !== "ambient") {
             ctx.fillStyle = r.clsKind === "pump" ? "#22d3ee"
               : r.clsKind === "fountain" ? "#3b82f6"
               : r.clsKind === "rain" ? "#6366f1"
-              : r.clsKind === "cicada" ? "#eab308"
+              : r.clsKind === "cicada" ? "#84cc16"
               : r.clsKind === "ac" ? "#94a3b8" : "#ec4899";
             ctx.globalAlpha = 0.65;
             ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
             ctx.globalAlpha = 1.0;
+          } else if (r.isModeC && r.hnInsect) {
+            ctx.fillStyle = "#ec4899";
+            ctx.globalAlpha = 0.65;
+            ctx.fillRect(x, 4, Math.max(w, 2.0), 5);
+            ctx.globalAlpha = 1.0;
           }
-          // Bottom sub-strip (y=11..21): Confirmed Burner v3.6 (Dark Red = Mode A, Orange = Mode B)
+          // Bottom sub-strip (y=11..21): Confirmed Burner v3.7 (Red=Mode A, Orange=Mode B, Amber=Mode C)
           if (r.v3Alert) {
             ctx.fillStyle = r.v3Mode === "high_fire" ? "#f97316" : "#dc2626";
+            ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
+          } else if (r.isModeC) {
+            ctx.fillStyle = "#eab308";
             ctx.fillRect(x, 11, Math.max(w, 2.5), padT - 13);
           }
         }
@@ -2731,7 +2797,7 @@
 
       const kpiDefs = [
         { id: "kpi-window", lbl: "LOG WINDOW", v: $("v-window").textContent, s: $("s-window").textContent },
-        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.6)", v: $("v-alert").textContent, s: $("s-alert").textContent },
+        { id: "kpi-alert",  lbl: "BURNER (CLASSIFIER V3.7)", v: $("v-alert").textContent, s: $("s-alert").textContent },
         { id: "kpi-bat",    lbl: "BATTERY & RUNTIME", v: $("v-bat").textContent, s: $("s-bat").textContent },
         { id: "kpi-env",    lbl: "SHTC3 & PLACEMENT QA", v: $("v-env").textContent, s: $("s-env").textContent },
       ];
@@ -2825,7 +2891,7 @@
               ctx.lineWidth = 1;
               ctx.strokeRect(lx, midY - 5, 38, 10);
             } else if (it.kind === "muted") {
-              const cols = ["#22d3ee", "#3b82f6", "#6366f1", "#eab308", "#94a3b8", "#ec4899"];
+              const cols = ["#22d3ee", "#3b82f6", "#6366f1", "#84cc16", "#94a3b8", "#ec4899"];
               ctx.save();
               ctx.globalAlpha = 0.72;
               cols.forEach((c, idx) => {
@@ -2852,14 +2918,15 @@
 
       const panels = [
         {
-          title: "Event Classification Swimlane (Classifier v3.6 SSoT)",
+          title: "Event Classification Swimlane (Classifier v3.7 SSoT)",
           legend: [
             { kind: "swatch", color: "#dc2626", label: "Mode A (Strong / 2k–4k)" },
             { kind: "swatch", color: "#f97316", label: "Mode B (Moderate / HF)" },
+            { kind: "swatch", color: "#eab308", label: "Mode C (Mild / Low)" },
             { kind: "swatch", color: "#22d3ee", label: "Pump" },
             { kind: "swatch", color: "#3b82f6", label: "Fountain / Wind" },
             { kind: "swatch", color: "#6366f1", label: "Rain/Spray" },
-            { kind: "swatch", color: "#eab308", label: "Cicada" },
+            { kind: "swatch", color: "#84cc16", label: "Cicada" },
             { kind: "swatch", color: "#94a3b8", label: "AC/Trk" },
             { kind: "swatch", color: "#ec4899", label: "Insect" },
           ],
@@ -2871,6 +2938,7 @@
             { kind: "pill", label: `Quiet baseline: ${quietTxt}` },
             { kind: "swatch", color: "#dc2626", label: "Mode A (Strong / 2k–4k)" },
             { kind: "swatch", color: "#f97316", label: "Mode B (Moderate / HF)" },
+            { kind: "swatch", color: "#eab308", label: "Mode C (Mild / Low)" },
             { kind: "swatch", color: "#38bdf8", label: "*MARK*" },
             { kind: "muted", label: "Filtered" },
             { kind: "dash", label: "2–5 kHz target" },
